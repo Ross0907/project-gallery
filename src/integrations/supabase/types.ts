@@ -20,36 +20,42 @@ export type Database = {
           description: string | null
           file_name: string
           file_size: number | null
+          height: number | null
           id: string
           public_url: string
           sort_order: number
           storage_path: string
           title: string
           user_id: string | null
+          width: number | null
         }
         Insert: {
           created_at?: string
           description?: string | null
           file_name: string
           file_size?: number | null
+          height?: number | null
           id?: string
           public_url: string
           sort_order?: number
           storage_path: string
           title: string
           user_id?: string | null
+          width?: number | null
         }
         Update: {
           created_at?: string
           description?: string | null
           file_name?: string
           file_size?: number | null
+          height?: number | null
           id?: string
           public_url?: string
           sort_order?: number
           storage_path?: string
           title?: string
           user_id?: string | null
+          width?: number | null
         }
         Relationships: []
       }
