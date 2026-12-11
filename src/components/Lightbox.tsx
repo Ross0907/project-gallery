@@ -217,7 +217,22 @@ export default function Lightbox({
       return;
     }
     if (g.moved) return;
-    // Tap / double-tap.
+    // The stage holds pointer capture, so e.target is the stage, not the image:
+    // hit-test the image's on-screen rectangle instead.
+    const r = imgRef.current?.getBoundingClientRect();
+    const onImage = !!r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    if (e.pointerType === "mouse") {
+      // Mouse: click the image to zoom in there (the cursor is a magnifier),
+      // click again to fit; click outside the image to close.
+      const [cx, cy] = stagePoint(e.clientX, e.clientY);
+      if (viewRef.current.s > 1.05) {
+        setAnimate(true);
+        setView(FIT);
+      } else if (onImage) zoomAt(2.5, cx, cy, true);
+      else onClose();
+      return;
+    }
+    // Touch: tap toggles the controls, double-tap zooms, tap outside closes.
     const now = Date.now();
     if (now - lastTap.current < 280) {
       lastTap.current = 0;
@@ -228,11 +243,10 @@ export default function Lightbox({
       } else zoomAt(2.5, cx, cy, true);
     } else {
       lastTap.current = now;
-      const onImage = (e.target as HTMLElement) === imgRef.current;
       window.setTimeout(() => {
         if (lastTap.current !== now) return; // became a double-tap
         if (!onImage && viewRef.current.s === 1) onClose();
-        else if (e.pointerType !== "mouse") setChrome((c) => !c);
+        else setChrome((c) => !c);
       }, 280);
     }
   };
@@ -306,7 +320,7 @@ export default function Lightbox({
       {/* Stage */}
       <div
         ref={stageRef}
-        className={`lb-stage ${zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"}`}
+        className={`lb-stage ${zoomed ? "cursor-grab active:cursor-grabbing" : "lb-fit"}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
