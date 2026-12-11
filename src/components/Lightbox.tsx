@@ -46,6 +46,21 @@ export default function Lightbox({
   const [animate, setAnimate] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [chrome, setChrome] = useState(true);
+  /** Fitted (unzoomed) image size and stage size, for the minimap. */
+  const [geo, setGeo] = useState({ w: 0, h: 0, W: 0, H: 0 });
+  const measure = useCallback(() => {
+    const img = imgRef.current;
+    const stage = stageRef.current;
+    if (img && stage)
+      setGeo({ w: img.offsetWidth, h: img.offsetHeight, W: stage.clientWidth, H: stage.clientHeight });
+  }, []);
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [measure]);
 
   const go = useCallback(
     (i: number) => {
@@ -114,7 +129,17 @@ export default function Lightbox({
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      // Pixel-precise trackpads send small deltas; mouse wheels send ~100.
+      // Trackpads send small pixel deltas (and deltaX); pinch arrives with ctrlKey.
+      // Mouse wheels send line steps or large deltas. Two-finger scroll pans.
+      const trackpadScroll = !e.ctrlKey && e.deltaMode === 0 && (e.deltaX !== 0 || Math.abs(e.deltaY) < 40);
+      if (trackpadScroll) {
+        const v = viewRef.current;
+        if (v.s > 1) {
+          setAnimate(false);
+          setView(bound({ s: v.s, x: v.x - e.deltaX, y: v.y - e.deltaY }));
+        }
+        return;
+      }
       const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
       const factor = Math.exp(-clamp(delta, -120, 120) * 0.0035);
       const [cx, cy] = stagePoint(e.clientX, e.clientY);
@@ -122,7 +147,7 @@ export default function Lightbox({
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [zoomAt]);
+  }, [zoomAt, bound]);
 
   // Pointer handling: pan, pinch, double-tap, swipe.
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -137,7 +162,7 @@ export default function Lightbox({
   const lastTap = useRef(0);
 
   const onPointerDown = (e: React.PointerEvent) => {
-    if ((e.target as HTMLElement).closest("button,a")) return;
+    if ((e.target as HTMLElement).closest("button,a,.lb-mini")) return;
     stageRef.current?.setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const pts = [...pointers.current.values()];
@@ -220,6 +245,19 @@ export default function Lightbox({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const v = viewRef.current;
+      const panKeys: Record<string, [number, number]> = {
+        ArrowLeft: [1, 0], a: [1, 0], ArrowRight: [-1, 0], d: [-1, 0],
+        ArrowUp: [0, 1], w: [0, 1], ArrowDown: [0, -1], s: [0, -1],
+      };
+      const pan = panKeys[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+      if (pan && v.s > 1.01) {
+        e.preventDefault();
+        const stepPx = e.shiftKey ? 320 : 100;
+        setAnimate(true);
+        setView(bound({ s: v.s, x: v.x + pan[0] * stepPx, y: v.y + pan[1] * stepPx }));
+        return;
+      }
       if (e.key === "Escape") onClose();
       else if (e.key === "ArrowLeft") go(currentIndex - 1);
       else if (e.key === "ArrowRight") go(currentIndex + 1);
@@ -293,10 +331,26 @@ export default function Lightbox({
             className={`lb-img ${loaded ? "" : item.thumb_url ? "lb-loading" : ""}`}
             draggable={false}
             decoding="async"
-            onLoad={() => setLoaded(true)}
+            onLoad={() => {
+              setLoaded(true);
+              measure();
+            }}
           />
         </div>
         {!loaded && <Loader2 className="lb-spinner h-5 w-5 animate-spin" />}
+
+        {zoomed && geo.w > 0 && (
+          <Minimap
+            src={item.thumb_url || item.public_url}
+            geo={geo}
+            view={view}
+            onJump={(fx, fy) => {
+              const v = viewRef.current;
+              setAnimate(false);
+              setView(bound({ s: v.s, x: -(fx - 0.5) * geo.w * v.s, y: -(fy - 0.5) * geo.h * v.s }));
+            }}
+          />
+        )}
 
         {hasPrev && (
           <button className={`lb-nav left-2 sm:left-4 ${chrome ? "" : "lb-hidden"}`} onClick={() => go(currentIndex - 1)} title="Previous (←)">
@@ -329,6 +383,60 @@ export default function Lightbox({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Small overview of the whole image with the visible area outlined; click or drag to move there. */
+function Minimap({
+  src,
+  geo,
+  view,
+  onJump,
+}: {
+  src: string;
+  geo: { w: number; h: number; W: number; H: number };
+  view: View;
+  onJump: (fx: number, fy: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const MW = 150;
+  const MH = Math.max(40, Math.round((MW * geo.h) / geo.w));
+  // Visible region in fitted-image pixels, then as fractions of the image.
+  const vw = Math.min(1, geo.W / view.s / geo.w);
+  const vh = Math.min(1, geo.H / view.s / geo.h);
+  const cx = 0.5 - view.x / view.s / geo.w;
+  const cy = 0.5 - view.y / view.s / geo.h;
+  const left = clamp(cx - vw / 2, 0, 1 - vw);
+  const top = clamp(cy - vh / 2, 0, 1 - vh);
+
+  const jump = (e: React.PointerEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    onJump(clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1));
+  };
+
+  return (
+    <div
+      ref={ref}
+      className="lb-mini"
+      style={{ width: MW, height: MH }}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        dragging.current = true;
+        ref.current?.setPointerCapture(e.pointerId);
+        jump(e);
+      }}
+      onPointerMove={(e) => dragging.current && jump(e)}
+      onPointerUp={() => (dragging.current = false)}
+      onPointerCancel={() => (dragging.current = false)}
+      title="Click or drag to move around"
+    >
+      <img src={src} alt="" draggable={false} />
+      <div
+        className="lb-mini-view"
+        style={{ left: `${left * 100}%`, top: `${top * 100}%`, width: `${vw * 100}%`, height: `${vh * 100}%` }}
+      />
     </div>
   );
 }
