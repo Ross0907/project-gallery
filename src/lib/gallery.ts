@@ -14,6 +14,33 @@ export interface GalleryItem {
   /** Pixel size, stored so layouts are stable before images load. Optional until the migration is applied. */
   width?: number | null;
   height?: number | null;
+  /** Small WebP used for tiles; the original is only loaded in the viewer. */
+  thumb_url?: string | null;
+}
+
+/** What tiles should load: the small thumbnail when there is one. */
+export const tileSrc = (item: Pick<GalleryItem, "thumb_url" | "public_url">) => item.thumb_url || item.public_url;
+
+/** Downscale an image to a WebP thumbnail (longest edge `max` px). */
+export async function makeThumbnail(src: Blob, max = 1200): Promise<Blob | null> {
+  try {
+    const bmp = await createImageBitmap(src);
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const w = Math.round(bmp.width * k);
+    const h = Math.round(bmp.height * k);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, w, h);
+    bmp.close();
+    const out = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/webp", 0.8));
+    return out && out.type === "image/webp" ? out : null;
+  } catch {
+    return null; // e.g. SVG or unsupported format: tiles fall back to the original
+  }
 }
 
 export const DEFAULT_RATIO = 1.5;

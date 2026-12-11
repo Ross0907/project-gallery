@@ -1,14 +1,34 @@
-import { useState, useEffect, useCallback, useRef } from "react";
-import { X, ExternalLink, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { X, ExternalLink, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, Loader2 } from "lucide-react";
 import type { GalleryItem } from "@/lib/gallery";
 
+type LightboxItem = Pick<GalleryItem, "public_url" | "title" | "description"> & { thumb_url?: string | null };
+
+const MIN = 1;
+const MAX = 8;
+const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
+
+interface View {
+  s: number;
+  x: number;
+  y: number;
+}
+const FIT: View = { s: 1, x: 0, y: 0 };
+
+/**
+ * Full-screen image viewer.
+ * - Wheel / trackpad zoom toward the cursor, pinch zoom toward the fingers
+ * - Drag to pan when zoomed, double-click / double-tap to zoom in or out
+ * - Swipe or arrow keys to navigate; thumbnail strip along the bottom
+ * - Shows the small thumbnail instantly while the original loads
+ */
 export default function Lightbox({
   items,
   currentIndex,
   onClose,
   onNavigate,
 }: {
-  items: Pick<GalleryItem, "public_url" | "title" | "description">[];
+  items: LightboxItem[];
   currentIndex: number;
   onClose: () => void;
   onNavigate: (index: number) => void;
@@ -16,187 +36,298 @@ export default function Lightbox({
   const item = items[currentIndex];
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex < items.length - 1;
-  const [zoom, setZoom] = useState(1);
-  const imgRef = useRef<HTMLDivElement>(null);
-  const lastDistRef = useRef<number | null>(null);
 
-  // Reset zoom on image change
-  useEffect(() => { setZoom(1); }, [currentIndex]);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<View>(FIT);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [animate, setAnimate] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [chrome, setChrome] = useState(true);
 
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      if (e.key === "ArrowLeft" && hasPrev) onNavigate(currentIndex - 1);
-      if (e.key === "ArrowRight" && hasNext) onNavigate(currentIndex + 1);
-      if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(z + 0.25, 4));
-      if (e.key === "-") setZoom((z) => Math.max(z - 0.25, 0.5));
+  const go = useCallback(
+    (i: number) => {
+      if (i >= 0 && i < items.length) onNavigate(i);
     },
-    [currentIndex, hasPrev, hasNext, onClose, onNavigate]
+    [items.length, onNavigate]
   );
 
+  // Reset on image change, preload neighbours.
   useEffect(() => {
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [handleKeyDown]);
+    setView(FIT);
+    setLoaded(false);
+    [items[currentIndex - 1], items[currentIndex + 1]].forEach((n) => {
+      if (n) new Image().src = n.public_url;
+    });
+    const strip = stripRef.current;
+    const active = strip?.querySelector<HTMLElement>(`[data-i="${currentIndex}"]`);
+    active?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+  }, [currentIndex, items]);
 
+  // Lock page scroll while open.
   useEffect(() => {
-    const bodyOverflow = document.body.style.overflow;
-    const bodyOverscroll = document.body.style.overscrollBehavior;
-    const htmlOverflow = document.documentElement.style.overflow;
-    const htmlOverscroll = document.documentElement.style.overscrollBehavior;
-
+    const html = document.documentElement;
+    const prev = [html.style.overflow, document.body.style.overflow];
+    html.style.overflow = "hidden";
     document.body.style.overflow = "hidden";
-    document.body.style.overscrollBehavior = "none";
-    document.documentElement.style.overflow = "hidden";
-    document.documentElement.style.overscrollBehavior = "none";
-
     return () => {
-      document.body.style.overflow = bodyOverflow;
-      document.body.style.overscrollBehavior = bodyOverscroll;
-      document.documentElement.style.overflow = htmlOverflow;
-      document.documentElement.style.overscrollBehavior = htmlOverscroll;
+      html.style.overflow = prev[0];
+      document.body.style.overflow = prev[1];
     };
   }, []);
 
-  // Pinch-to-zoom
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      lastDistRef.current = Math.hypot(dx, dy);
-    }
+  /** Keep the image covering the stage when zoomed in (no empty gutters). */
+  const bound = useCallback((v: View): View => {
+    const stage = stageRef.current;
+    const img = imgRef.current;
+    if (!stage || !img) return v;
+    const s = clamp(v.s, MIN, MAX);
+    const w = img.offsetWidth * s;
+    const h = img.offsetHeight * s;
+    const mx = Math.max(0, (w - stage.clientWidth) / 2);
+    const my = Math.max(0, (h - stage.clientHeight) / 2);
+    return { s, x: clamp(v.x, -mx, mx), y: clamp(v.y, -my, my) };
   }, []);
 
-  const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    if (e.touches.length === 2 && lastDistRef.current !== null) {
+  /** Zoom to `s`, keeping the stage point (cx, cy) (relative to centre) fixed. */
+  const zoomAt = useCallback(
+    (s: number, cx: number, cy: number, smooth = false) => {
+      const v = viewRef.current;
+      const ns = clamp(s, MIN, MAX);
+      const k = ns / v.s;
+      setAnimate(smooth);
+      setView(bound({ s: ns, x: cx - (cx - v.x) * k, y: cy - (cy - v.y) * k }));
+    },
+    [bound]
+  );
+
+  const stagePoint = (clientX: number, clientY: number) => {
+    const r = stageRef.current!.getBoundingClientRect();
+    return [clientX - r.left - r.width / 2, clientY - r.top - r.height / 2] as const;
+  };
+
+  // Wheel needs a non-passive listener to stop the page from scrolling.
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      const scale = dist / lastDistRef.current;
-      setZoom((z) => Math.min(Math.max(z * scale, 0.5), 4));
-      lastDistRef.current = dist;
+      // Pixel-precise trackpads send small deltas; mouse wheels send ~100.
+      const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      const factor = Math.exp(-clamp(delta, -120, 120) * 0.0035);
+      const [cx, cy] = stagePoint(e.clientX, e.clientY);
+      zoomAt(viewRef.current.s * factor, cx, cy);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [zoomAt]);
+
+  // Pointer handling: pan, pinch, double-tap, swipe.
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{
+    startX: number;
+    startY: number;
+    view: View;
+    dist?: number;
+    moved: boolean;
+    t: number;
+  } | null>(null);
+  const lastTap = useRef(0);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest("button,a")) return;
+    stageRef.current?.setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pts = [...pointers.current.values()];
+    gesture.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      view: viewRef.current,
+      dist: pts.length === 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : undefined,
+      moved: false,
+      t: Date.now(),
+    };
+    setAnimate(false);
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (!pointers.current.has(e.pointerId) || !gesture.current) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g = gesture.current;
+    const pts = [...pointers.current.values()];
+    if (pts.length === 2 && g.dist) {
+      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const [cx, cy] = stagePoint((pts[0].x + pts[1].x) / 2, (pts[0].y + pts[1].y) / 2);
+      const ns = clamp(g.view.s * (d / g.dist), MIN, MAX);
+      const k = ns / g.view.s;
+      setView(bound({ s: ns, x: cx - (cx - g.view.x) * k, y: cy - (cy - g.view.y) * k }));
+      g.moved = true;
+      return;
     }
-  }, []);
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 4) g.moved = true;
+    if (g.view.s > 1) setView(bound({ s: g.view.s, x: g.view.x + dx, y: g.view.y + dy }));
+  };
 
-  const handleTouchEnd = useCallback(() => {
-    lastDistRef.current = null;
-  }, []);
+  const onPointerUp = (e: React.PointerEvent) => {
+    const g = gesture.current;
+    const wasPinch = pointers.current.size > 1;
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size > 0) {
+      // Pinch ended with one finger still down: restart a pan from here.
+      const [p] = [...pointers.current.values()];
+      gesture.current = { startX: p.x, startY: p.y, view: viewRef.current, moved: true, t: Date.now() };
+      return;
+    }
+    gesture.current = null;
+    if (!g || wasPinch) return;
+    const dx = e.clientX - g.startX;
+    const dy = e.clientY - g.startY;
+    // Swipe to navigate when not zoomed.
+    if (viewRef.current.s === 1 && g.moved && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      go(currentIndex + (dx < 0 ? 1 : -1));
+      return;
+    }
+    if (g.moved) return;
+    // Tap / double-tap.
+    const now = Date.now();
+    if (now - lastTap.current < 280) {
+      lastTap.current = 0;
+      const [cx, cy] = stagePoint(e.clientX, e.clientY);
+      if (viewRef.current.s > 1.05) {
+        setAnimate(true);
+        setView(FIT);
+      } else zoomAt(2.5, cx, cy, true);
+    } else {
+      lastTap.current = now;
+      const onImage = (e.target as HTMLElement) === imgRef.current;
+      window.setTimeout(() => {
+        if (lastTap.current !== now) return; // became a double-tap
+        if (!onImage && viewRef.current.s === 1) onClose();
+        else if (e.pointerType !== "mouse") setChrome((c) => !c);
+      }, 280);
+    }
+  };
 
-  // Mouse wheel zoom
-  const handleWheel = useCallback((e: React.WheelEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const delta = e.deltaY > 0 ? -0.1 : 0.1;
-    setZoom((z) => Math.min(Math.max(z + delta, 0.5), 4));
-  }, []);
+  const step = (dir: 1 | -1) => zoomAt(viewRef.current.s * (dir > 0 ? 1.6 : 1 / 1.6), 0, 0, true);
+  const reset = () => {
+    setAnimate(true);
+    setView(FIT);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      else if (e.key === "ArrowLeft") go(currentIndex - 1);
+      else if (e.key === "ArrowRight") go(currentIndex + 1);
+      else if (e.key === "+" || e.key === "=") step(1);
+      else if (e.key === "-") step(-1);
+      else if (e.key === "0") reset();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentIndex, go, onClose]);
+
+  const zoomed = view.s > 1.01;
 
   return (
-    <div
-      className="fixed inset-0 bg-black/95 z-50 flex flex-col overscroll-none"
-      onClick={onClose}
-      onWheelCapture={(e) => e.preventDefault()}
-    >
-      {/* Close */}
-      <button
-        className="absolute top-3 right-3 sm:top-5 sm:right-5 text-white/60 hover:text-white transition-colors z-10"
-        onClick={onClose}
-      >
-        <X className="w-6 h-6 sm:w-7 sm:h-7" />
-      </button>
-
-      {/* Image area */}
-      <div
-        className="flex-1 flex items-center justify-center px-10 sm:px-16 pt-4 sm:pt-6 pb-2 min-h-0 overflow-hidden touch-none"
-        ref={imgRef}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onWheel={handleWheel}
-      >
-        {/* Prev */}
-        {hasPrev && (
-          <button
-            className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-colors z-10"
-            onClick={(e) => { e.stopPropagation(); onNavigate(currentIndex - 1); }}
-          >
-            <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
+    <div className="lb-root" role="dialog" aria-modal="true" aria-label={item.title}>
+      {/* Top bar */}
+      <div className={`lb-bar lb-top ${chrome ? "" : "lb-hidden"}`}>
+        <span className="lb-count">
+          {currentIndex + 1} <span className="opacity-40">/ {items.length}</span>
+        </span>
+        <p className="lb-title">{item.title}</p>
+        <div className="flex items-center gap-1">
+          <button className="lb-btn" onClick={() => step(-1)} disabled={!zoomed} title="Zoom out (−)">
+            <ZoomOut className="h-4 w-4" />
           </button>
-        )}
-
-        <img
-          src={item.public_url}
-          alt={item.title}
-          className="max-w-full max-h-[70vh] object-contain rounded-lg shadow-2xl transition-transform duration-200 select-none"
-          style={{ transform: `scale(${zoom})` }}
-          draggable={false}
-          onClick={(e) => e.stopPropagation()}
-        />
-
-        {/* Next */}
-        {hasNext && (
-          <button
-            className="absolute right-2 sm:right-4 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-colors z-10"
-            onClick={(e) => { e.stopPropagation(); onNavigate(currentIndex + 1); }}
-          >
-            <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
+          <button className="lb-btn w-14 text-xs tabular-nums" onClick={reset} title="Fit to screen (0)">
+            {Math.round(view.s * 100)}%
           </button>
-        )}
-      </div>
-
-      {/* Zoom controls */}
-      <div className="absolute bottom-28 sm:bottom-24 right-3 sm:right-6 flex flex-col gap-2 z-10">
-        <button
-          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-colors"
-          onClick={(e) => { e.stopPropagation(); setZoom((z) => Math.min(z + 0.25, 4)); }}
-          title="Zoom in (+)"
-        >
-          <ZoomIn className="w-4 h-4" />
-        </button>
-        <button
-          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-colors"
-          onClick={(e) => { e.stopPropagation(); setZoom((z) => Math.max(z - 0.25, 0.5)); }}
-          title="Zoom out (-)"
-        >
-          <ZoomOut className="w-4 h-4" />
-        </button>
-        {zoom !== 1 && (
-          <button
-            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white transition-colors"
-            onClick={(e) => { e.stopPropagation(); setZoom(1); }}
-            title="Reset zoom"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
+          <button className="lb-btn" onClick={() => step(1)} disabled={view.s >= MAX} title="Zoom in (+)">
+            <ZoomIn className="h-4 w-4" />
           </button>
-        )}
-        {zoom !== 1 && (
-          <span className="text-white/50 text-[10px] text-center">{Math.round(zoom * 100)}%</span>
-        )}
-      </div>
-
-      {/* Info bar at bottom */}
-      <div
-        className="shrink-0 px-4 sm:px-6 py-3 sm:py-4 flex flex-col items-center gap-1 text-center"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <p className="text-white font-medium text-xs sm:text-sm">{item.title}</p>
-        {item.description && (
-          <p className="text-white/60 text-[10px] sm:text-xs max-w-lg">{item.description}</p>
-        )}
-        <div className="flex items-center gap-4 mt-1 sm:mt-2">
-          <span className="text-white/40 text-[10px] sm:text-xs">
-            {currentIndex + 1} / {items.length}
-          </span>
-          <a
-            href={item.public_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 text-primary text-[10px] sm:text-xs font-medium hover:text-primary/80 transition-colors"
-          >
-            <ExternalLink className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
-            Open image
+          <button className="lb-btn hidden sm:flex" onClick={reset} disabled={!zoomed} title="Fit (0)">
+            <Maximize className="h-4 w-4" />
+          </button>
+          <a className="lb-btn" href={item.public_url} target="_blank" rel="noopener noreferrer" title="Open original">
+            <ExternalLink className="h-4 w-4" />
           </a>
+          <span className="mx-1 h-5 w-px bg-white/15" />
+          <button className="lb-btn" onClick={onClose} title="Close (Esc)">
+            <X className="h-5 w-5" />
+          </button>
         </div>
+      </div>
+
+      {/* Stage */}
+      <div
+        ref={stageRef}
+        className={`lb-stage ${zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"}`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+      >
+        <div
+          className="lb-frame"
+          style={{
+            transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.s})`,
+            transition: animate ? "transform 0.22s cubic-bezier(0.2, 0, 0, 1)" : "none",
+          }}
+          onTransitionEnd={() => setAnimate(false)}
+        >
+          {item.thumb_url && !loaded && (
+            <img src={item.thumb_url} alt="" aria-hidden className="lb-img lb-placeholder" draggable={false} />
+          )}
+          <img
+            key={item.public_url}
+            ref={imgRef}
+            src={item.public_url}
+            alt={item.title}
+            className={`lb-img ${loaded ? "" : item.thumb_url ? "lb-loading" : ""}`}
+            draggable={false}
+            decoding="async"
+            onLoad={() => setLoaded(true)}
+          />
+        </div>
+        {!loaded && <Loader2 className="lb-spinner h-5 w-5 animate-spin" />}
+
+        {hasPrev && (
+          <button className={`lb-nav left-2 sm:left-4 ${chrome ? "" : "lb-hidden"}`} onClick={() => go(currentIndex - 1)} title="Previous (←)">
+            <ChevronLeft className="h-6 w-6" />
+          </button>
+        )}
+        {hasNext && (
+          <button className={`lb-nav right-2 sm:right-4 ${chrome ? "" : "lb-hidden"}`} onClick={() => go(currentIndex + 1)} title="Next (→)">
+            <ChevronRight className="h-6 w-6" />
+          </button>
+        )}
+      </div>
+
+      {/* Caption + strip */}
+      <div className={`lb-bar lb-bottom ${chrome ? "" : "lb-hidden"}`}>
+        {item.description && <p className="lb-desc">{item.description}</p>}
+        {items.length > 1 && (
+          <div ref={stripRef} className="lb-strip">
+            {items.map((it, i) => (
+              <button
+                key={i}
+                data-i={i}
+                className={`lb-thumb ${i === currentIndex ? "is-active" : ""}`}
+                onClick={() => go(i)}
+                aria-label={it.title}
+              >
+                <img src={it.thumb_url || it.public_url} alt="" loading="lazy" draggable={false} />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

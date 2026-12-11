@@ -36,7 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import GalleryLayout from "@/components/GalleryLayout";
 import { dropBlock, moveBlock } from "@/lib/layout";
-import { useAspectRatios, type GalleryItem, type ViewPrefs } from "@/lib/gallery";
+import { tileSrc, useAspectRatios, type GalleryItem, type ViewPrefs } from "@/lib/gallery";
 
 interface ReorderBoardProps {
   items: GalleryItem[];
@@ -70,7 +70,7 @@ function Thumb({
       className={`reorder-thumb group ${selected ? "is-selected" : ""} ${isDragging || dimmed ? "is-ghost" : ""}`}
       title={item.title}
     >
-      <img src={item.public_url} alt={item.title} loading="lazy" draggable={false} />
+      <img src={tileSrc(item)} alt={item.title} loading="lazy" draggable={false} />
       <span className="reorder-pos">{position}</span>
       <span className={`reorder-check ${selected ? "on" : ""}`}>{selected && <Check className="h-3 w-3" />}</span>
       <span className="reorder-title">{item.title}</span>
@@ -334,7 +334,7 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
           renderTile={(it, i) => (
             <div className="gallery-tile group cursor-default">
               <img
-                src={it.public_url}
+                src={tileSrc(it)}
                 alt={it.title}
                 loading="lazy"
                 draggable={false}
@@ -380,14 +380,14 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
                       .map((g, k) => (
                         <img
                           key={g.id}
-                          src={g.public_url}
+                          src={tileSrc(g)}
                           alt=""
                           className="absolute inset-0 h-full w-full rounded-lg object-cover opacity-70 shadow-lg"
                           style={{ transform: `rotate(${(k + 1) * 4}deg) translate(${(k + 1) * 4}px, ${(k + 1) * 3}px)` }}
                         />
                       ))}
                   <div className="reorder-thumb is-lifted">
-                    <img src={activeItem.public_url} alt={activeItem.title} draggable={false} />
+                    <img src={tileSrc(activeItem)} alt={activeItem.title} draggable={false} />
                   </div>
                   {groupDrag && (
                     <span className="absolute -right-2 -top-2 flex h-6 min-w-6 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-semibold text-primary-foreground shadow">

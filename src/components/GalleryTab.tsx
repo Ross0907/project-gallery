@@ -34,39 +34,60 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { measureImage, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
+import { makeThumbnail, measureImage, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
 
 const BUCKET = "gallery-images";
 const MAX_BYTES = 10 * 1024 * 1024;
-type Dims = { width: number; height: number } | null;
 type ItemPatch = Partial<Omit<GalleryItem, "id">> & { user_id?: string | null };
+/** Columns added by optional migrations (size + thumbnail). */
+type Extra = Pick<ItemPatch, "width" | "height" | "thumb_url">;
 
 /**
- * width/height columns come from an optional migration. Write them when the
- * database has them, and quietly retry without them when it doesn't.
+ * Optional columns come from later migrations. Write them when the database
+ * has them, and quietly retry without them when it doesn't.
  */
-let dimsColumns: boolean | null = null;
+let extraColumns: boolean | null = null;
 const isMissingColumn = (err: { message?: string; code?: string } | null) =>
-  !!err && (err.code === "PGRST204" || /column .*(width|height)/i.test(err.message ?? ""));
+  !!err && (err.code === "PGRST204" || /column .*(width|height|thumb_url)/i.test(err.message ?? ""));
 
-async function writeItem(kind: "insert" | "update", payload: ItemPatch, dims: Dims, id?: string) {
+async function writeItem(kind: "insert" | "update", payload: ItemPatch, extra: Extra, id?: string) {
   const run = (p: ItemPatch) =>
     kind === "insert"
       ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
         supabase.from("gallery_items").insert(p as any)
       : // eslint-disable-next-line @typescript-eslint/no-explicit-any
         supabase.from("gallery_items").update(p as any).eq("id", id!);
-  if (dims && dimsColumns !== false) {
-    const { error } = await run({ ...payload, width: dims.width, height: dims.height });
+  if (Object.keys(extra).length && extraColumns !== false) {
+    const { error } = await run({ ...payload, ...extra });
     if (!error) {
-      dimsColumns = true;
+      extraColumns = true;
       return;
     }
     if (!isMissingColumn(error)) throw error;
-    dimsColumns = false;
+    extraColumns = false;
   }
   const { error } = await run(payload);
   if (error) throw error;
+}
+
+/** Storage path of an item's thumbnail, derived from its public URL. */
+const thumbPathOf = (item: Pick<GalleryItem, "thumb_url">) =>
+  item.thumb_url?.split(`/${"gallery-images"}/`)[1]?.split("?")[0] ?? null;
+
+/** Measure + thumbnail + upload the thumbnail. Never throws: a missing thumbnail just means tiles use the original. */
+async function prepareExtras(file: Blob, baseName: string): Promise<Extra> {
+  const extra: Extra = {};
+  const dims = await measureImage(file).catch(() => null);
+  if (dims) Object.assign(extra, dims);
+  const thumb = await makeThumbnail(file);
+  if (thumb) {
+    const path = `thumbs/${baseName.replace(/\.[^.]+$/, "")}.webp`;
+    const { error } = await supabase.storage
+      .from("gallery-images")
+      .upload(path, thumb, { contentType: "image/webp", cacheControl: "31536000" });
+    if (!error) extra.thumb_url = supabase.storage.from("gallery-images").getPublicUrl(path).data.publicUrl;
+  }
+  return extra;
 }
 
 const randomName = (ext: string) => `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
@@ -108,7 +129,10 @@ export default function GalleryTab() {
   const backfilled = useRef(new Set<string>());
   useEffect(() => {
     if (!items.length || !("width" in items[0])) return; // migration not applied
-    const missing = items.filter((i) => (!i.width || !i.height) && !backfilled.current.has(i.id));
+    const hasThumbCol = "thumb_url" in items[0];
+    const missing = items.filter(
+      (i) => (!i.width || !i.height || (hasThumbCol && !i.thumb_url)) && !backfilled.current.has(i.id)
+    );
     if (!missing.length) return;
     let cancelled = false;
     (async () => {
@@ -117,11 +141,12 @@ export default function GalleryTab() {
         if (cancelled) return;
         backfilled.current.add(it.id);
         try {
-          const d = await measureImage(it.public_url);
-          await supabase
-            .from("gallery_items")
-            .update({ width: d.width, height: d.height })
-            .eq("id", it.id);
+          const blob = await fetch(it.public_url).then((r) => r.blob());
+          const extra = await prepareExtras(blob, it.storage_path || `${it.id}.png`);
+          if (!hasThumbCol) delete extra.thumb_url;
+          if (it.thumb_url) delete extra.thumb_url;
+          if (Object.keys(extra).length)
+            await supabase.from("gallery_items").update(extra).eq("id", it.id);
           changed = true;
         } catch {
           /* leave for next time */
@@ -136,7 +161,8 @@ export default function GalleryTab() {
 
   const deleteMutation = useMutation({
     mutationFn: async (item: GalleryItem) => {
-      if (item.storage_path) await supabase.storage.from(BUCKET).remove([item.storage_path]);
+      const paths = [item.storage_path, thumbPathOf(item)].filter(Boolean) as string[];
+      if (paths.length) await supabase.storage.from(BUCKET).remove(paths);
       const { error } = await supabase.from("gallery_items").delete().eq("id", item.id);
       if (error) throw error;
     },
@@ -219,7 +245,6 @@ export default function GalleryTab() {
     for (let k = 0; k < files.length; k++) {
       const file = files[k];
       try {
-        const dims = await measureImage(file).catch(() => null);
         const fileName = randomName(file.name.split(".").pop() || "png");
         const { error: uploadError } = await supabase.storage
           .from(BUCKET)
@@ -237,7 +262,7 @@ export default function GalleryTab() {
             user_id: user?.id,
             sort_order: minOrder - files.length + k,
           },
-          dims
+          await prepareExtras(file, fileName)
         );
         ok++;
       } catch (err) {
@@ -252,8 +277,8 @@ export default function GalleryTab() {
   };
 
   const swapImage = async (item: GalleryItem, file: Blob, name: string, type: string) => {
-    if (item.storage_path) await supabase.storage.from(BUCKET).remove([item.storage_path]);
-    const dims = await measureImage(file).catch(() => null);
+    const old = [item.storage_path, thumbPathOf(item)].filter(Boolean) as string[];
+    if (old.length) await supabase.storage.from(BUCKET).remove(old);
     const fileName = randomName(name.split(".").pop() || "png");
     const { error: uploadError } = await supabase.storage.from(BUCKET).upload(fileName, file, { contentType: type });
     if (uploadError) throw uploadError;
@@ -261,7 +286,7 @@ export default function GalleryTab() {
     await writeItem(
       "update",
       { storage_path: fileName, public_url: urlData.publicUrl, file_name: name, file_size: file.size },
-      dims,
+      await prepareExtras(file, fileName),
       item.id
     );
     refresh();
@@ -435,9 +460,9 @@ export default function GalleryTab() {
           renderTile={(item, index) => (
             <div className="gallery-tile group cursor-default">
               <img
-                src={item.public_url}
+                src={tileSrc(item)}
                 alt={item.title}
-                loading="lazy"
+                loading={index < 12 ? "eager" : "lazy"}
                 decoding="async"
                 draggable={false}
                 onLoad={(e) => report(item.id, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
@@ -513,7 +538,7 @@ export default function GalleryTab() {
                   editMutation.mutate({ id: editItem.id, title: editTitle.trim(), description: editDesc });
               }}
             >
-              <img src={editItem.public_url} alt="" className="max-h-48 w-full rounded-md object-contain bg-secondary" />
+              <img src={tileSrc(editItem)} alt="" className="max-h-48 w-full rounded-md object-contain bg-secondary" />
               <div className="space-y-1.5">
                 <Label htmlFor="edit-title">Title</Label>
                 <Input id="edit-title" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} autoFocus />

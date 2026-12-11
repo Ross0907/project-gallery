@@ -25,6 +25,7 @@ export type Database = {
           public_url: string
           sort_order: number
           storage_path: string
+          thumb_url: string | null
           title: string
           user_id: string | null
           width: number | null
@@ -39,6 +40,7 @@ export type Database = {
           public_url: string
           sort_order?: number
           storage_path: string
+          thumb_url?: string | null
           title: string
           user_id?: string | null
           width?: number | null
@@ -53,6 +55,7 @@ export type Database = {
           public_url?: string
           sort_order?: number
           storage_path?: string
+          thumb_url?: string | null
           title?: string
           user_id?: string | null
           width?: number | null

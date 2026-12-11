@@ -3,9 +3,10 @@ import { ImageIcon } from "lucide-react";
 import GalleryLayout from "@/components/GalleryLayout";
 import Lightbox from "@/components/Lightbox";
 import ViewControls from "@/components/ViewControls";
+import ContactLinks from "@/components/ContactLinks";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery } from "@tanstack/react-query";
-import { useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
+import { tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
 
 export default function PublicGallery() {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -23,6 +24,7 @@ export default function PublicGallery() {
       if (error) throw error;
       return data as GalleryItem[];
     },
+    staleTime: 5 * 60 * 1000,
   });
 
   const { ratios, report } = useAspectRatios(items);
@@ -33,7 +35,10 @@ export default function PublicGallery() {
         <div className="mb-6 sm:mb-8 md:mb-10 flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">Project Gallery</h1>
-            <p className="text-muted-foreground text-xs sm:text-sm mt-1">Selected work and project documentation.</p>
+            <p className="text-muted-foreground text-xs sm:text-sm mt-1">
+              Roshan Tripathy — selected work and project documentation.
+            </p>
+            <ContactLinks className="mt-3" />
           </div>
           {items.length > 0 && <ViewControls prefs={prefs} onChange={setPrefs} />}
         </div>
@@ -66,9 +71,10 @@ export default function PublicGallery() {
                   aria-label={`Open ${item.title}`}
                 >
                   <img
-                    src={item.public_url}
+                    src={tileSrc(item)}
                     alt={item.title}
-                    loading="lazy"
+                    loading={index < 12 ? "eager" : "lazy"}
+                    {...{ fetchpriority: index < 6 ? "high" : "auto" }}
                     decoding="async"
                     draggable={false}
                     onLoad={(e) => report(item.id, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
@@ -87,6 +93,11 @@ export default function PublicGallery() {
             </p>
           </>
         )}
+
+        <footer className="mt-12 border-t border-border pt-6 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">Get in touch</p>
+          <ContactLinks />
+        </footer>
       </div>
 
       {lightboxIndex !== null && (
