@@ -296,13 +296,14 @@ export function masonryLayout(
       continue;
     }
     // choose the block width (around its natural size) and how many following units go beside it
-    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: run.length, f: 1 };
-    for (let sc = 0.8; sc <= 1.25001; sc += 0.025) {
+    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: run.length, f: 1, t: rowH };
+    for (let sc = 0.9; sc <= 1.10001; sc += 0.02) {
       const bw = Math.min(maxBw, bw0 * sc);
       const { Hb } = blockGeom(stacks, bw);
       const rw = W - bw - gap;
-      for (let k = run.length; k >= 1; k--) {
-        const lay = rowsOf(run.slice(0, k), rw, rowH, false);
+      for (let k = run.length; k >= 1; k--) for (const t of [rowH * 0.85, rowH, rowH * 1.2, rowH * 1.45, rowH * 1.75]) {
+        // row height target t: lets the rows beside a block break into more or fewer rows
+        const lay = rowsOf(run.slice(0, k), rw, t, false);
         const f = (Hb + gap) / (lay.height + gap);
         const tallest = Math.max(...lay.boxes.map((b) => b.height)) * f;
         // leftovers that are too few to fill a full-width row on their own would be blown up
@@ -315,10 +316,10 @@ export function masonryLayout(
           (leftShort ? 8 : 0) +
           (f > 1.3 || f < 0.77 ? 10 : 0) +
           Math.max(0, tallest / rowH - 1.35) * 12;
-        if (cost < best.cost) best = { cost, bw, k, f };
+        if (cost < best.cost) best = { cost, bw, k, f, t };
       }
     }
-    const { bw, k } = best;
+    const { bw, k, t } = best;
     const { f } = best;
     const { Hb } = blockGeom(stacks, bw);
     let H = Hb;
@@ -330,7 +331,7 @@ export function masonryLayout(
     const bx = left ? 0 : W - bw;
     drawBlock(stacks, bx, bw, y, H);
     const rx = left ? bw + gap : 0;
-    placeRows(run.slice(0, k), rx, y, W - bw - gap, rowH, false, H);
+    placeRows(run.slice(0, k), rx, y, W - bw - gap, t, false, H);
     i += k;
     y += H + gap;
     left = !left;
