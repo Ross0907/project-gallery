@@ -139,14 +139,16 @@ function justifiedRows(
 }
 
 /**
- * Masonry that keeps related images together. Consecutive items with the same
- * group key (e.g. a board's front and back, or a project's schematics) form a
- * unit that is never split:
- *  - large items (span 2) stack top-and-bottom in a two-column slot;
- *  - normal items sit side by side in one row spanning as many columns as
- *    there are items (wrapping onto more rows only if they exceed the columns).
- * Units are then placed like balanced masonry: each goes into the run of
- * columns whose tallest column is lowest.
+ * Packed "mosaic" layout that keeps related images together and leaves no holes.
+ *
+ * Items are grouped into units: consecutive items with the same group key (a board's
+ * front/back, a project's schematics or plots). A unit is never split: its images sit
+ * side by side at one height. Large units (span > 1) become blocks shown top-and-bottom
+ * at `span` columns wide; consecutive large units share one block at equal height.
+ * Each block sits on one side (alternating) and the space beside it is filled with
+ * justified rows of the following units, scaled so they end exactly level with the
+ * block. Everything else is full-width justified rows. Every row fills the width and
+ * every band ends flat, so there are no gaps.
  */
 export function masonryLayout(
   ratios: number[],
@@ -158,201 +160,155 @@ export function masonryLayout(
 ): LayoutResult {
   const n = ratios.length;
   if (n === 0 || containerWidth <= 0) return { boxes: [], height: 0 };
-  const raw = Math.max(1, Math.round((containerWidth + gap) / (targetColumnWidth + gap)));
-  // Units are mostly pairs, so an even column count tiles without a stranded column.
-  const cols = groups.some(Boolean) && raw > 1 ? Math.max(2, Math.round(raw / 2) * 2) : raw;
-  const colW = (containerWidth - gap * (cols - 1)) / cols;
-  const slotW = (s: number) => s * colW + (s - 1) * gap;
-  const heights = new Array<number>(cols).fill(0);
-  const owner = new Array<number>(cols).fill(-1); // unit that last filled each column
+  const W = containerWidth;
+  const visCols = Math.max(1, Math.round((W + gap) / (targetColumnWidth + gap)));
+  const colW = (W - gap * (visCols - 1)) / visCols;
+  const rowH = colW / 1.3; // a normal tile's height
+  const r = (k: number) => clampRatio(ratios[k]);
   const boxes: Box[] = [];
-  const units: { boxes: Box[]; c: number; s: number; stack: boolean }[] = [];
-  // Tuned on the real gallery: 0% holes at desktop widths, ~2-3% on phones.
-  const T = { stretch: 0.22, waste: 6, pit: 1.2, widen: 0.3 };
-  const MAX_STRETCH = T.stretch; // tiles are cover-cropped, so a small stretch is invisible
 
-  /** Lay a row of items side by side across `s` columns starting at column c, top y. */
-  const rowBoxes = (row: number[], c: number, s: number, y: number) => {
-    const w = slotW(s);
-    const sum = row.reduce((acc, k) => acc + clampRatio(ratios[k]), 0);
-    const h = (w - gap * (row.length - 1)) / sum;
-    let x = c * (colW + gap);
-    return row.map((k, m) => {
-      const bw = m === row.length - 1 ? c * (colW + gap) + w - x : clampRatio(ratios[k]) * h;
-      const box = { index: k, x, y, width: bw, height: h };
-      x += bw + gap;
-      return box;
-    });
-  };
-  const stackBoxes = (idx: number[], c: number, s: number, y: number) => {
-    const w = slotW(s);
-    let yy = y;
-    return idx.map((k) => {
-      const h = w / clampRatio(ratios[k]);
-      const box = { index: k, x: c * (colW + gap), y: yy, width: w, height: h };
-      yy += h + gap;
-      return box;
-    });
-  };
-  const unitHeight = (bs: Box[]) => Math.max(...bs.map((b) => b.y + b.height)) - bs[0].y;
-
-  /** How far a unit can be stretched down (in px) to meet `target`, or -1 if not allowed. */
-  const stretchable = (u: number, target: number) => {
-    const U = units[u];
-    for (let q = U.c; q < U.c + U.s; q++) if (owner[q] !== u) return -1; // something already sits on it
-    const bottom = heights[U.c] - gap;
-    const d = target - gap - bottom;
-    if (d <= 0) return 0;
-    const ref = U.stack ? U.boxes[U.boxes.length - 1].height : U.boxes[0].height;
-    return d <= ref * MAX_STRETCH ? d : -1;
-  };
-
-  /** Score a candidate placement: low top, little unfillable gap, no stranded 1-column pits. */
-  const score = (c: number, s: number, extra: number, uh: number) => {
-    const top = Math.max(...heights.slice(c, c + s));
-    let waste = 0;
-    const seen = new Set<number>();
-    for (let q = c; q < c + s; q++) {
-      const gapH = top - heights[q];
-      if (gapH <= 1) continue;
-      const u = owner[q];
-      if (u >= 0 && !seen.has(u)) {
-        seen.add(u);
-        if (stretchable(u, top) >= 0) continue;
-      } else if (u >= 0 && stretchable(u, top) >= 0) continue;
-      waste += gapH;
-    }
-    let pit = 0;
-    const isPit = (q: number, newH: number) => {
-      if (q < 0 || q >= cols) return false;
-      const l = q - 1 < 0 ? Infinity : q - 1 >= c && q - 1 < c + s ? newH : heights[q - 1];
-      const r = q + 1 >= cols ? Infinity : q + 1 >= c && q + 1 < c + s ? newH : heights[q + 1];
-      return heights[q] < Math.min(l, r) - colW * 0.35;
-    };
-    const newH = top + uh + gap;
-    if (isPit(c - 1, newH)) pit += colW * T.pit;
-    if (isPit(c + s, newH)) pit += colW * T.pit;
-    return top + (T.waste * waste) / s + pit + extra;
-  };
-
-  type Spec = { make: (c: number, s: number, y: number) => Box[]; opts: number[]; stack: boolean; rowIdx?: number[] };
-  const specs: Spec[] = [];
-  {
-    let i = 0;
-    while (i < n) {
-      let j = i + 1;
-      const key = groups[i];
-      if (key) while (j < n && groups[j] === key) j++;
-      const idx = Array.from({ length: j - i }, (_, k) => i + k);
-      if (idx.some((k) => (spans[k] ?? 1) > 1)) {
-        const w = Math.max(...idx.map((k) => spans[k] ?? 1));
-        specs.push({ make: (c, s, y) => stackBoxes(idx, c, s, y), opts: [Math.min(cols, w)], stack: true });
-      } else {
-        for (let r0 = 0; r0 < idx.length; r0 += cols) {
-          const row = idx.slice(r0, r0 + cols);
-          const s0 = row.length;
-          const opts = [s0];
-          if (s0 + 1 <= cols && s0 >= 2) opts.push(s0 + 1);
-          // schematics always stay in one flat row; other rows sit in adjacent columns masonry-style
-          const flat = !!key && key.endsWith("::schematics");
-          specs.push({ make: (c, s, y) => rowBoxes(row, c, s, y), opts, stack: false, rowIdx: flat ? undefined : row });
-        }
-      }
-      i = j;
-    }
+  type Unit = { idx: number[]; span: number };
+  const units: Unit[] = [];
+  for (let i = 0; i < n; ) {
+    let j = i + 1;
+    const key = groups[i];
+    if (key) while (j < n && groups[j] === key) j++;
+    const idx = Array.from({ length: j - i }, (_, k) => i + k);
+    units.push({ idx, span: Math.max(...idx.map((k) => spans[k] ?? 1)) });
+    i = j;
   }
+  const isBig = (u: Unit) => u.span > 1;
+  /** A unit's aspect as one tile: its images side by side. */
+  const aspect = (u: Unit) => u.idx.reduce((a, k) => a + r(k), 0);
 
-  /** All candidate (column, span) placements of a unit with their scores. */
-  const candidates = (sp: Spec) => {
-    const out: { c: number; s: number; v: number; uh: number }[] = [];
-    for (const w of sp.opts) {
-      if (w > cols) continue;
-      const extra = (w - sp.opts[0]) * colW * T.widen;
-      const uh = unitHeight(sp.make(0, w, 0));
-      for (let q = 0; q + w <= cols; q++) out.push({ c: q, s: w, v: score(q, w, extra, uh), uh });
-    }
-    return out;
-  };
-
-  /** Loose unit: item m goes in column c+m, each at its own column's height (adjacent, masonry-style). */
-  const placeLoose = (row: number[]) => {
-    const w = row.length;
-    let bestC = 0;
-    let bestV = Infinity;
-    for (let c = 0; c + w <= cols; c++) {
-      const hs = heights.slice(c, c + w);
-      const v = Math.max(...hs) + (Math.max(...hs) - Math.min(...hs)) * 0.25 + hs.reduce((a, b) => a + b, 0) / w;
-      if (v < bestV - 0.5) {
-        bestV = v;
-        bestC = c;
-      }
-    }
-    row.forEach((k, m) => {
-      const q = bestC + m;
-      const h = colW / clampRatio(ratios[k]);
-      const box = { index: k, x: q * (colW + gap), y: heights[q], width: colW, height: h };
-      const id = units.length;
-      units.push({ boxes: [box], c: q, s: 1, stack: false });
-      boxes.push(box);
-      heights[q] = box.y + h + gap;
-      owner[q] = id;
+  /** Expand a unit's tile into its images, side by side. */
+  const expand = (u: Unit, x: number, y: number, w: number, h: number) => {
+    const inner = w - gap * (u.idx.length - 1);
+    const sum = aspect(u);
+    let xx = x;
+    u.idx.forEach((k, m) => {
+      const bw = m === u.idx.length - 1 ? x + w - xx : (inner * r(k)) / sum;
+      boxes.push({ index: k, x: xx, y, width: bw, height: h });
+      xx += bw + gap;
     });
   };
 
-  specs.forEach((sp) => {
-    if (!sp.stack && sp.rowIdx && sp.rowIdx.length <= cols) {
-      placeLoose(sp.rowIdx);
-      return;
+  /** Justified rows of units in a box of width `w` starting at (x, y); scale heights by f. */
+  const rowsOf = (us: Unit[], w: number, target: number, final: boolean) =>
+    justifiedRows(us.map(aspect), w, target, gap, final);
+  const placeRows = (us: Unit[], x: number, y: number, w: number, target: number, final: boolean, fitH?: number) => {
+    const lay = rowsOf(us, w, target, final);
+    // rows keep their order; scale each row's height (cover-crop) and restack
+    const rowYs = [...new Set(lay.boxes.map((b) => b.y))].sort((a, b) => a - b);
+    const sumH = rowYs.reduce((a, ry) => a + lay.boxes.find((b) => b.y === ry)!.height, 0);
+    const f = fitH === undefined ? 1 : (fitH - gap * (rowYs.length - 1)) / sumH;
+    let yy = y;
+    for (const ry of rowYs) {
+      const inRow = lay.boxes.filter((b) => b.y === ry);
+      const h = inRow[0].height * f;
+      for (const b of inRow) expand(us[b.index], x + b.x, yy, b.width, h);
+      yy += h + gap;
     }
-    const cands = candidates(sp);
-    let best = cands[0];
-    let bestV = Infinity;
-    for (const cd of cands) {
-      const v = cd.v;
-      if (v < bestV - 0.5) {
-        bestV = v;
-        best = cd;
+    return yy - y; // includes trailing gap
+  };
+
+  const maxRow = (us: Unit[], w: number) => Math.max(...rowsOf(us, w, rowH, false).boxes.map((b) => b.height));
+
+  /** Draw a block of stacks (each top-and-bottom) side by side at equal height in [x, x+bw]. */
+  // Tall images (portrait) in a block stand side by side; wide ones stack top-and-bottom.
+  const sideBySide = (u: Unit) => u.idx.length > 1 && u.idx.every((k) => r(k) < 0.9);
+  const blockGeom = (stacks: Unit[], bw: number) => {
+    // member height = k * width + g
+    const ks = stacks.map((u) => (sideBySide(u) ? 1 / aspect(u) : u.idx.reduce((a, k) => a + 1 / r(k), 0)));
+    const gs = stacks.map((u, m) => (sideBySide(u) ? -gap * (u.idx.length - 1) * ks[m] : gap * (u.idx.length - 1)));
+    const avail = bw - gap * (stacks.length - 1);
+    const Hb = (avail + gs.reduce((a, g, m) => a + g / ks[m], 0)) / ks.reduce((a, k) => a + 1 / k, 0);
+    return { ks, gs, Hb };
+  };
+  const drawBlock = (stacks: Unit[], bx: number, bw: number, y: number, H: number) => {
+    const { ks, gs, Hb } = blockGeom(stacks, bw);
+    const scale = (H - Math.max(0, gs[0])) / (Hb - Math.max(0, gs[0]));
+    let x = bx;
+    stacks.forEach((u, m) => {
+      const w = m === stacks.length - 1 ? bx + bw - x : (Hb - gs[m]) / ks[m];
+      if (sideBySide(u)) {
+        expand(u, x, y, w, H);
+        x += w + gap;
+        return;
+      }
+      let yy = y;
+      u.idx.forEach((k, q) => {
+        const h = q === u.idx.length - 1 ? y + H - yy : (w / r(k)) * scale;
+        boxes.push({ index: k, x, y: yy, width: w, height: h });
+        yy += h + gap;
+      });
+      x += w + gap;
+    });
+  };
+
+  let y = 0;
+  let left = true;
+  let i = 0;
+  while (i < units.length) {
+    if (!isBig(units[i])) {
+      // full-width rows up to the next block
+      const run: Unit[] = [];
+      while (i < units.length && !isBig(units[i])) run.push(units[i++]);
+      y += placeRows(run, 0, y, W, rowH, i >= units.length);
+      continue;
+    }
+    const stacks: Unit[] = [];
+    while (i < units.length && isBig(units[i])) stacks.push(units[i++]);
+    const run: Unit[] = [];
+    for (let j = i; j < units.length && !isBig(units[j]); j++) run.push(units[j]);
+    const bw0 = stacks.reduce((a, u) => a + u.span * colW + (u.span - 1) * gap, 0) + gap * (stacks.length - 1);
+    const maxBw = W - colW * 1.5 - gap;
+    if (maxBw < colW || !run.length) {
+      // narrow screen or nothing to put beside it: the block on its own, full width (capped)
+      const bw = Math.min(W, run.length ? W : Math.min(W, bw0 * 1.4));
+      const { Hb } = blockGeom(stacks, bw);
+      drawBlock(stacks, (W - bw) / 2, bw, y, Hb);
+      y += Hb + gap;
+      continue;
+    }
+    // choose the block width (around its natural size) and how many following units go beside it
+    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: run.length, f: 1 };
+    for (let sc = 0.7; sc <= 1.6001; sc += 0.05) {
+      const bw = Math.min(maxBw, bw0 * sc);
+      const { Hb } = blockGeom(stacks, bw);
+      const rw = W - bw - gap;
+      for (let k = run.length; k >= 1; k--) {
+        const lay = rowsOf(run.slice(0, k), rw, rowH, false);
+        const f = (Hb + gap) / (lay.height + gap);
+        const tallest = Math.max(...lay.boxes.map((b) => b.height)) * f;
+        const cost =
+          3 * Math.abs(Math.log(f)) +
+          Math.abs(Math.log(bw / bw0)) +
+          0.25 * (run.length - k) +
+          (f > 1.3 || f < 0.77 ? 10 : 0) +
+          Math.max(0, tallest / rowH - 1.35) * 12;
+        if (cost < best.cost) best = { cost, bw, k, f };
       }
     }
-    const { c, s } = best;
-    const top = Math.max(...heights.slice(c, c + s));
-    // stretch the units underneath to meet this one, where that is invisible
-    const done = new Set<number>();
-    for (let q = c; q < c + s; q++) {
-      const u = owner[q];
-      if (u < 0 || done.has(u)) continue;
-      done.add(u);
-      const d = stretchable(u, top);
-      if (d > 0) {
-        const U = units[u];
-        if (U.stack) U.boxes[U.boxes.length - 1].height += d;
-        else for (const bx of U.boxes) bx.height += d;
-        for (let r = U.c; r < U.c + U.s; r++) heights[r] = top;
-      }
+    const { bw, k } = best;
+    const { f } = best;
+    const { Hb } = blockGeom(stacks, bw);
+    let H = Hb;
+    if (f > 1.3 || f < 0.77) {
+      // can't match within normal limits: meet halfway (rows and block each adjust by sqrt)
+      const rowsH = (Hb + gap) / f - gap;
+      H = Math.sqrt((Hb + gap) * (rowsH + gap)) - gap;
     }
-    const bs = sp.make(c, s, top);
-    const id = units.length;
-    units.push({ boxes: bs, c, s, stack: sp.stack });
-    boxes.push(...bs);
-    const h = unitHeight(bs);
-    for (let q = c; q < c + s; q++) {
-      heights[q] = top + h + gap;
-      owner[q] = id;
-    }
-  });
-  // close the ragged bottom where it's invisible
-  const finalTop = Math.max(...heights);
-  for (let u = 0; u < units.length; u++) {
-    const U = units[u];
-    const d = stretchable(u, finalTop);
-    if (d > 0) {
-      if (U.stack) U.boxes[U.boxes.length - 1].height += d;
-      else for (const bx of U.boxes) bx.height += d;
-      for (let r = U.c; r < U.c + U.s; r++) heights[r] = finalTop;
-    }
+    const bx = left ? 0 : W - bw;
+    drawBlock(stacks, bx, bw, y, H);
+    const rx = left ? bw + gap : 0;
+    placeRows(run.slice(0, k), rx, y, W - bw - gap, rowH, false, H);
+    i += k;
+    y += H + gap;
+    left = !left;
   }
   boxes.sort((a, b) => a.index - b.index);
-  return { boxes, height: Math.max(0, Math.max(...heights) - gap) };
+  return { boxes, height: Math.max(0, y - gap) };
 }
 
 /** Uniform grid of equal tiles (images are cover-cropped). */
@@ -375,7 +331,7 @@ export function gridLayout(
   let cursor = 0; // first cell that might be free (row-major)
   let rows = 0;
   for (let k = 0; k < count; k++) {
-    const s = Math.min(cols, Math.max(1, spans[k] ?? 1));
+    const s = Math.min(cols, Math.max(1, Math.round(spans[k] ?? 1)));
     let cell = cursor;
     for (;; cell++) {
       const r = Math.floor(cell / cols), c = cell % cols;

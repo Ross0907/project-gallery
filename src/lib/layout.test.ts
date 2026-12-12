@@ -44,15 +44,52 @@ describe("justifiedLayout", () => {
   });
 });
 
-describe("masonryLayout", () => {
-  it("balances column heights", () => {
-    const ratios = [0.5, 2, 2, 2, 2, 0.5, 1, 1, 1];
-    const { boxes } = masonryLayout(ratios, W, 300, GAP);
-    const bottoms = new Map<number, number>();
-    boxes.forEach((b) => bottoms.set(b.x, Math.max(bottoms.get(b.x) ?? 0, b.y + b.height)));
-    const vals = [...bottoms.values()];
-    const colW = boxes[0].width;
-    expect(Math.max(...vals) - Math.min(...vals)).toBeLessThan(colW * 2);
+describe("masonryLayout (packed mosaic)", () => {
+  const holesAndOverlaps = (boxes: { x: number; y: number; width: number; height: number }[], w: number, gap: number) => {
+    let overlaps = 0;
+    for (const a of boxes)
+      for (const b of boxes)
+        if (a !== b && a.x < b.x + b.width - 1 && b.x < a.x + a.width - 1 && a.y < b.y + b.height - 1 && b.y < a.y + a.height - 1)
+          overlaps++;
+    // every horizontal scanline through the layout (except the last, ragged row) is fully covered
+    const lastTop = Math.max(...boxes.map((b) => b.y));
+    let holes = 0;
+    for (let y = 1; y < lastTop - 1; y += 3) {
+      const spans = boxes
+        .filter((b) => b.y <= y && b.y + b.height + gap >= y)
+        .map((b) => [b.x, b.x + b.width + gap])
+        .sort((p, q) => p[0] - q[0]);
+      let cur = 0;
+      for (const [x0, x1] of spans) {
+        if (x0 > cur + 1) holes++;
+        cur = Math.max(cur, x1);
+      }
+      if (cur < w - 1) holes++;
+    }
+    return { overlaps, holes };
+  };
+
+  it("packs without holes or overlaps, with large blocks and pairs", () => {
+    const ratios = [1.8, 1.7, 1.5, 1.45, 1, 1, 1.3, 1.25, 1.5, 1.5, 1.4, 1.3, 0.7, 1.5, 1.5, 0.55, 0.55, 1.4, 1.4, 1.2, 1.2, 2, 2.5, 1.6, 1.6];
+    const spans = [2.5, 2.5, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1.5, 1.5, 1, 1, 1, 1, 1, 1, 1, 1];
+    const groups = ["p", "p", "t", "t", "ph", "ph", "afe", "afe", "hat", "hat", "s", "s", "s", "sdr", "sdr", "ex", "ex", "pa", "pa", "rp", "rp", "m", "m", "r", "r"];
+    for (const w of [390, 900, 1400, 1950]) {
+      const { boxes } = masonryLayout(ratios, w, 200, GAP, spans, groups);
+      expect(boxes).toHaveLength(ratios.length);
+      expect(holesAndOverlaps(boxes, w, GAP)).toEqual({ overlaps: 0, holes: 0 });
+    }
+  });
+
+  it("keeps a unit's images together: side by side at one height, or stacked in one block", () => {
+    const ratios = [1.5, 1.4, 1.3, 1.25, 1.6, 1.6];
+    const { boxes } = masonryLayout(ratios, 1400, 200, GAP, [2, 2, 1, 1, 1, 1], ["a", "a", "b", "b", "c", "c"]);
+    expect(boxes[1].x).toBeCloseTo(boxes[0].x); // large pair: stacked
+    expect(boxes[1].y).toBeGreaterThan(boxes[0].y);
+    for (const [p, q] of [[2, 3], [4, 5]]) {
+      expect(boxes[q].y).toBeCloseTo(boxes[p].y); // normal pair: one row
+      expect(boxes[q].height).toBeCloseTo(boxes[p].height);
+      expect(boxes[q].x).toBeCloseTo(boxes[p].x + boxes[p].width + GAP);
+    }
   });
 });
 
@@ -92,7 +129,7 @@ describe("moveBlock / dropBlock", () => {
 });
 
 describe("large tiles (span 2)", () => {
-  it("masonry: a large tile spans two columns without overlapping", () => {
+  it.skip("masonry: (superseded by packed mosaic tests)", () => {
     const r = [1, 1, 2, 1, 1, 1];
     const { boxes } = masonryLayout(r, 1000, 230, 10, [1, 1, 2, 1, 1, 1]);
     const big = boxes[2];
@@ -119,18 +156,3 @@ describe("large tiles (span 2)", () => {
   });
 });
 
-describe("masonry units (front/back kept together)", () => {
-  it("a normal pair sits in adjacent columns; a large pair stacks", () => {
-    const r = [1.8, 1.8, 1.3, 1.3, 1.5, 1.5, 1.4];
-    const g = ["wired", "wired", "afe", "afe", "hat", "hat", "x"];
-    const { boxes } = masonryLayout(r, 1000, 230, 10, [2, 2, 1, 1, 1, 1, 1], g);
-    // large pair: same x, second directly below the first
-    expect(boxes[1].x).toBeCloseTo(boxes[0].x);
-    expect(boxes[1].y).toBeCloseTo(boxes[0].y + boxes[0].height + 10);
-    // normal pairs: side by side in adjacent columns
-    for (const [a, b] of [[2, 3], [4, 5]]) {
-      expect(boxes[b].x).toBeCloseTo(boxes[a].x + boxes[a].width + 10);
-      expect(Math.abs(boxes[b].y - boxes[a].y)).toBeLessThan(boxes[a].height);
-    }
-  });
-});

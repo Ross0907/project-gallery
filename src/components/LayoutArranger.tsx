@@ -72,6 +72,38 @@ export default function LayoutArranger({
     lastSwap: null as string | null,
   });
 
+  // Corner-drag resizing: span snaps to half-column steps between 1 and 3.
+  const rs = useRef<null | { ids: string[]; x0: number; span0: number; colPx: number; span: number }>(null);
+  const [resizing, setResizing] = useState(false);
+  useEffect(() => {
+    if (!resizing) return;
+    const move = (e: PointerEvent) => {
+      const r = rs.current;
+      if (!r) return;
+      const span = Math.min(3, Math.max(1, Math.round((r.span0 + (e.clientX - r.x0) / r.colPx) * 2) / 2));
+      if (span === r.span) return;
+      r.span = span;
+      const ids = new Set(r.ids);
+      setPreview(order.map((it) => (ids.has(it.id) ? { ...it, span } : it)));
+    };
+    const up = () => {
+      const r = rs.current;
+      rs.current = null;
+      setResizing(false);
+      if (r && r.span !== r.span0) {
+        const ids = new Set(r.ids);
+        onCommit(order.map((it) => (ids.has(it.id) ? { ...it, span: r.span } : it)));
+      }
+      setPreview(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+  }, [resizing, order, onCommit]);
+
   const shown = preview ?? order;
   st.current.list = shown;
 
@@ -199,7 +231,7 @@ export default function LayoutArranger({
   const stack = drag ? order.filter((x) => drag.group.has(x.id) && x.id !== drag.id).slice(0, 2) : [];
 
   return (
-    <div ref={wrapRef} className={drag ? "arrange-dragging" : undefined}>
+    <div ref={wrapRef} className={drag ? "arrange-dragging" : resizing ? "arrange-resizing" : undefined}>
       <GalleryLayout
         items={shown}
         ratios={shownRatios}
@@ -240,18 +272,28 @@ export default function LayoutArranger({
               <button
                 type="button"
                 className={`arrange-size ${big ? "on" : ""}`}
-                title={
-                  (it.span ?? 1) >= 3
-                    ? "Make normal size"
-                    : big
-                      ? "Make extra large (three columns)"
-                      : "Make large (two columns)"
-                }
+                title={`Size ${Number(it.span ?? 1)}× — click for ${Number(it.span ?? 1) >= 3 ? "1×" : `${Number(it.span ?? 1) + 0.5}×`}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => onToggleSpan(it.id)}
               >
                 {big ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
               </button>
+              <span
+                className="arrange-resize"
+                title="Drag to resize (snaps to half-columns)"
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  e.preventDefault();
+                  const ids = unitOf(order, it.id);
+                  const span0 = Math.max(...order.filter((x) => ids.includes(x.id)).map((x) => Number(x.span ?? 1)));
+                  const tile = e.currentTarget.parentElement!.getBoundingClientRect();
+                  // a loose pair image is one column wide; a stack is `span0` columns wide
+                  const colPx = span0 > 1 ? tile.width / span0 : tile.width;
+                  rs.current = { ids, x0: e.clientX, span0, colPx, span: span0 };
+                  setResizing(true);
+                }}
+              />
               <span className="reorder-title">{it.title}</span>
             </div>
           );

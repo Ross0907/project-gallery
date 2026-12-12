@@ -199,7 +199,7 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
     commit(order.map((it) => (ids.has(it.id) ? { ...it, span } : it)));
   const toggleSpan = (id: string) => {
     const it = order.find((x) => x.id === id);
-    if (it) setSpan(new Set([id]), ((it.span ?? 1) % 3) + 1); // normal → large → extra large → normal
+    if (it) setSpan(new Set([id]), Number(it.span ?? 1) >= 3 ? 1 : Number(it.span ?? 1) + 0.5); // 1 → 1.5 → … → 3 → 1
   };
   const selectId = (id: string, shiftKey: boolean) => handleSelect(id, { shiftKey } as React.MouseEvent);
   const moveSelectedTo = (pos: number) => commit(moveBlock(order, isSel, pos));
