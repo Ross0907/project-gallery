@@ -34,7 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { makeThumbnail, measureImage, spansOf, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
+import { groupsOf, makeThumbnail, measureImage, spansOf, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
 
 const BUCKET = "gallery-images";
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -99,6 +99,7 @@ export default function GalleryTab() {
   const [editItem, setEditItem] = useState<GalleryItem | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editDesc, setEditDesc] = useState("");
+  const [editSection, setEditSection] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<GalleryItem | null>(null);
   const [reorderMode, setReorderMode] = useState(false);
   const [replacingId, setReplacingId] = useState<string | null>(null);
@@ -174,8 +175,22 @@ export default function GalleryTab() {
   });
 
   const editMutation = useMutation({
-    mutationFn: async ({ id, title, description }: { id: string; title: string; description: string }) => {
-      const { error } = await supabase.from("gallery_items").update({ title, description }).eq("id", id);
+    mutationFn: async ({
+      id,
+      title,
+      description,
+      section,
+    }: {
+      id: string;
+      title: string;
+      description: string;
+      section: string;
+    }) => {
+      const { error } = await supabase
+        .from("gallery_items")
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        .update({ title, description, section: section.trim() || null } as any)
+        .eq("id", id);
       if (error) throw error;
     },
     onSuccess: () => {
@@ -192,11 +207,18 @@ export default function GalleryTab() {
       const before = new Map(items.map((it) => [it.id, it]));
       const changed = ordered
         .map((item, index) => ({ item, sort: index + 1 }))
-        .filter(({ item, sort }) => item.sort_order !== sort || (before.get(item.id)?.span ?? 1) !== (item.span ?? 1));
+        .filter(
+          ({ item, sort }) =>
+            item.sort_order !== sort ||
+            (before.get(item.id)?.span ?? 1) !== (item.span ?? 1) ||
+            (before.get(item.id)?.section ?? null) !== (item.section ?? null)
+        );
       const results = await Promise.all(
         changed.map(({ item, sort }) => {
-          const spanChanged = (before.get(item.id)?.span ?? 1) !== (item.span ?? 1);
-          const patch = spanChanged ? { sort_order: sort, span: item.span ?? 1 } : { sort_order: sort };
+          const old = before.get(item.id);
+          const patch: Record<string, unknown> = { sort_order: sort };
+          if ((old?.span ?? 1) !== (item.span ?? 1)) patch.span = item.span ?? 1;
+          if ((old?.section ?? null) !== (item.section ?? null)) patch.section = item.section ?? null;
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           return supabase.from("gallery_items").update(patch as any).eq("id", item.id);
         })
@@ -341,6 +363,7 @@ export default function GalleryTab() {
     setEditItem(item);
     setEditTitle(item.title);
     setEditDesc(item.description || "");
+    setEditSection(item.section || "");
   };
 
   const copyLink = async (item: GalleryItem) => {
@@ -463,6 +486,7 @@ export default function GalleryTab() {
           size={prefs.size}
           gap={prefs.gap}
           spans={spansOf(items)}
+          groups={groupsOf(items)}
           getKey={(item) => item.id}
           renderTile={(item, index) => (
             <div className="gallery-tile group cursor-default">
@@ -542,13 +566,33 @@ export default function GalleryTab() {
               onSubmit={(e) => {
                 e.preventDefault();
                 if (editTitle.trim())
-                  editMutation.mutate({ id: editItem.id, title: editTitle.trim(), description: editDesc });
+                  editMutation.mutate({
+                    id: editItem.id,
+                    title: editTitle.trim(),
+                    description: editDesc,
+                    section: editSection,
+                  });
               }}
             >
               <img src={tileSrc(editItem)} alt="" className="max-h-48 w-full rounded-md object-contain bg-secondary" />
               <div className="space-y-1.5">
                 <Label htmlFor="edit-title">Title</Label>
                 <Input id="edit-title" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} autoFocus />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-section">Section</Label>
+                <Input
+                  id="edit-section"
+                  list="edit-section-options"
+                  value={editSection}
+                  onChange={(e) => setEditSection(e.target.value)}
+                  placeholder="Project heading this image is grouped under"
+                />
+                <datalist id="edit-section-options">
+                  {[...new Set(items.map((i) => i.section).filter(Boolean))].map((sec) => (
+                    <option key={sec as string} value={sec as string} />
+                  ))}
+                </datalist>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="edit-desc">Description</Label>

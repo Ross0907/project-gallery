@@ -6,7 +6,7 @@ import ViewControls from "@/components/ViewControls";
 import ContactLinks from "@/components/ContactLinks";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery } from "@tanstack/react-query";
-import { spansOf, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
+import { groupsOf, spansOf, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
 
 export default function PublicGallery() {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -29,6 +29,7 @@ export default function PublicGallery() {
 
   const { ratios, report } = useAspectRatios(items);
   const spans = useMemo(() => spansOf(items), [items]);
+  const groups = useMemo(() => groupsOf(items), [items]);
 
   return (
     <div className="min-h-screen bg-background overflow-x-hidden">
@@ -64,6 +65,7 @@ export default function PublicGallery() {
               size={prefs.size}
               gap={prefs.gap}
               spans={spans}
+              groups={groups}
               getKey={(item) => item.id}
               renderTile={(item, index) => (
                 <button

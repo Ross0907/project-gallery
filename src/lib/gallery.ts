@@ -18,7 +18,39 @@ export interface GalleryItem {
   thumb_url?: string | null;
   /** 2 = shown large (spans two columns / its own row). */
   span?: number | null;
+  /** Project section heading; consecutive items with the same section are laid out together. */
+  section?: string | null;
 }
+
+/**
+ * Which images belong together as one unit: a board's views (titles that differ only by
+ * "(top side)" / "(bottom side)" / "(top)" / "(bottom)"), identical titles, and all
+ * schematics of a section.
+ */
+export function groupKeyOf(item: Pick<GalleryItem, "title" | "section">): string {
+  const t = item.title.trim();
+  if (/schematic/i.test(t)) return `${item.section ?? ""}::schematics`;
+  return t
+    .replace(/\s*\((top|bottom|front|back|wide|isometric|compact)( side)?\)\s*$/i, "")
+    .replace(/\s*[—–-]\s*3D render\s*$/i, "")
+    .toLowerCase();
+}
+/**
+ * Unit keys for a list. A project's loose single images (no front/back partner, not large)
+ * are joined into one unit too, so they sit together in a row instead of scattering.
+ */
+export function groupsOf(items: Pick<GalleryItem, "title" | "section" | "span">[]): string[] {
+  const keys = items.map(groupKeyOf);
+  const count = new Map<string, number>();
+  keys.forEach((k) => count.set(k, (count.get(k) ?? 0) + 1));
+  return keys.map((k, i) => {
+    const it = items[i];
+    if (it.section && count.get(k) === 1 && (it.span ?? 1) <= 1) return `${it.section}::misc`;
+    return k;
+  });
+}
+
+export const sectionsOf = (items: Pick<GalleryItem, "section">[]) => items.map((it) => it.section?.trim() || null);
 
 export const spansOf = (items: Pick<GalleryItem, "span">[]) => items.map((it) => (it.span && it.span > 1 ? 2 : 1));
 
@@ -98,10 +130,10 @@ export interface ViewPrefs {
   gap: number;
 }
 
-const DEFAULT_PREFS: ViewPrefs = { mode: "masonry", size: 240, gap: 8 };
+const DEFAULT_PREFS: ViewPrefs = { mode: "masonry", size: 160, gap: 6 };
 
 /** Layout preferences, remembered per browser. */
-export function useViewPrefs(key = "gallery-view") {
+export function useViewPrefs(key = "gallery-view-v2") {
   const [prefs, setPrefs] = useState<ViewPrefs>(() => {
     try {
       const raw = localStorage.getItem(key);

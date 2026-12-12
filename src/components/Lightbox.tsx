@@ -2,7 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { X, ExternalLink, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Maximize, Loader2 } from "lucide-react";
 import type { GalleryItem } from "@/lib/gallery";
 
-type LightboxItem = Pick<GalleryItem, "public_url" | "title" | "description"> & { thumb_url?: string | null };
+type LightboxItem = Pick<GalleryItem, "public_url" | "title" | "description"> & {
+  thumb_url?: string | null;
+  width?: number | null;
+  height?: number | null;
+};
 
 const MIN = 1;
 const MAX = 8;
@@ -44,7 +48,12 @@ export default function Lightbox({
   const viewRef = useRef(view);
   viewRef.current = view;
   const [animate, setAnimate] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  // Keyed by URL so re-renders (or a refreshed item list) can never "un-load" the current image.
+  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+  /** Placeholder stays under the full image until the fade-in has finished, so nothing ever flashes. */
+  const [fadedUrl, setFadedUrl] = useState<string | null>(null);
+  const loaded = !!item && loadedUrl === item.public_url;
+  const placeholderGone = !!item && loaded && fadedUrl === item.public_url;
   const [chrome, setChrome] = useState(true);
   /** Fitted (unzoomed) image size and stage size, for the minimap. */
   const [geo, setGeo] = useState({ w: 0, h: 0, W: 0, H: 0 });
@@ -62,6 +71,16 @@ export default function Lightbox({
     return () => ro.disconnect();
   }, [measure]);
 
+  // Both layers get the exact same fitted size (from stored pixel dimensions), so the
+  // low-res placeholder and the full image line up pixel for pixel.
+  const fitted = (() => {
+    const w = item?.width, h = item?.height;
+    if (!w || !h || !geo.W || !geo.H) return null;
+    const pad = 32; // .lb-frame padding
+    const k = Math.min((geo.W - pad) / w, (geo.H - pad) / h, 1);
+    return { width: Math.round(w * k), height: Math.round(h * k) };
+  })();
+
   const go = useCallback(
     (i: number) => {
       if (i >= 0 && i < items.length) onNavigate(i);
@@ -72,7 +91,6 @@ export default function Lightbox({
   // Reset on image change, preload neighbours.
   useEffect(() => {
     setView(FIT);
-    setLoaded(false);
     [items[currentIndex - 1], items[currentIndex + 1]].forEach((n) => {
       if (n) new Image().src = n.public_url;
     });
@@ -334,22 +352,44 @@ export default function Lightbox({
           }}
           onTransitionEnd={() => setAnimate(false)}
         >
-          {item.thumb_url && !loaded && (
-            <img src={item.thumb_url} alt="" aria-hidden className="lb-img lb-placeholder" draggable={false} />
-          )}
-          <img
-            key={item.public_url}
-            ref={imgRef}
-            src={item.public_url}
-            alt={item.title}
-            className={`lb-img ${loaded ? "" : item.thumb_url ? "lb-loading" : ""}`}
-            draggable={false}
-            decoding="async"
-            onLoad={() => {
-              setLoaded(true);
-              measure();
-            }}
-          />
+          <div className="lb-stack" style={fitted ?? undefined}>
+            {item.thumb_url && !placeholderGone && (
+              <img
+                key={`t-${item.public_url}`}
+                src={item.thumb_url}
+                alt=""
+                aria-hidden
+                className="lb-img lb-placeholder"
+                style={fitted ?? undefined}
+                draggable={false}
+              />
+            )}
+            <img
+              key={item.public_url}
+              ref={imgRef}
+              src={item.public_url}
+              alt={item.title}
+              className={`lb-img lb-full ${loaded ? "is-ready" : item.thumb_url ? "lb-loading" : ""}`}
+              style={fitted ?? undefined}
+              draggable={false}
+              decoding="async"
+              onLoad={(e) => {
+                const el = e.currentTarget;
+                // Wait until the full-res bitmap is decoded, then fade it in over the identical thumbnail.
+                (el.decode ? el.decode() : Promise.resolve())
+                  .catch(() => undefined)
+                  .then(() => {
+                    const url = el.getAttribute("src");
+                    setLoadedUrl(url);
+                    measure();
+                    window.setTimeout(() => setFadedUrl(url), 1500); // fallback if no transitionend
+                  });
+              }}
+              onTransitionEnd={(e) => {
+                if (e.propertyName === "opacity") setFadedUrl(e.currentTarget.getAttribute("src"));
+              }}
+            />
+          </div>
         </div>
         {!loaded && <Loader2 className="lb-spinner h-5 w-5 animate-spin" />}
 

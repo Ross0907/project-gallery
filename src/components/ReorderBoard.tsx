@@ -38,7 +38,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import LayoutArranger from "@/components/LayoutArranger";
 import ViewControls from "@/components/ViewControls";
-import { dropBlock, moveBlock } from "@/lib/layout";
+import { dropIntoSection, moveBlock } from "@/lib/layout";
 import { tileSrc, useAspectRatios, type GalleryItem, type ViewPrefs } from "@/lib/gallery";
 
 interface ReorderBoardProps {
@@ -102,7 +102,9 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
   const { ratios, report } = useAspectRatios(order);
 
   const same = (a: GalleryItem[], b: GalleryItem[]) =>
-    a.length === b.length && a.every((it, i) => it.id === b[i].id && (it.span ?? 1) === (b[i].span ?? 1));
+    a.length === b.length && a.every(
+      (it, i) => it.id === b[i].id && (it.span ?? 1) === (b[i].span ?? 1) && (it.section ?? null) === (b[i].section ?? null)
+    );
   const dirty = useMemo(() => !same(order, items), [order, items]);
 
   const commit = useCallback(
@@ -189,7 +191,7 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
     setActiveId(null);
     if (!e.over) return;
     const group = selected.has(a) ? selected : new Set([a]);
-    commit(dropBlock(order, group, a, String(e.over.id)));
+    commit(dropIntoSection(order, group, a, String(e.over.id)));
   };
 
   const isSel = (x: GalleryItem) => selected.has(x.id);

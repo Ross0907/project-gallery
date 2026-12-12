@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Maximize2, Minimize2 } from "lucide-react";
 import GalleryLayout from "@/components/GalleryLayout";
-import { dropBlock, type Box } from "@/lib/layout";
-import { DEFAULT_RATIO, spansOf, tileSrc, type GalleryItem, type ViewPrefs } from "@/lib/gallery";
+import { dropIntoSection, type Box } from "@/lib/layout";
+import { DEFAULT_RATIO, groupsOf, spansOf, tileSrc, type GalleryItem, type ViewPrefs } from "@/lib/gallery";
 
 interface Props {
   order: GalleryItem[];
@@ -25,6 +25,18 @@ interface DragState {
 }
 
 const DWELL_MS = 70;
+
+/** Ids of the consecutive run of items sharing `id`'s unit key (a board's views, schematics, …). */
+function unitOf(list: GalleryItem[], id: string): string[] {
+  const keys = groupsOf(list);
+  const i = list.findIndex((x) => x.id === id);
+  if (i < 0) return [id];
+  let a = i;
+  let b = i;
+  while (a > 0 && keys[a - 1] === keys[i]) a--;
+  while (b < list.length - 1 && keys[b + 1] === keys[i]) b++;
+  return list.slice(a, b + 1).map((x) => x.id);
+}
 const EDGE = 90; // px from the viewport edge where auto-scroll starts
 
 /**
@@ -70,6 +82,7 @@ export default function LayoutArranger({
   }, [order, ratios]);
   const shownRatios = useMemo(() => shown.map((it) => ratioById.get(it.id) ?? DEFAULT_RATIO), [shown, ratioById]);
   const spans = useMemo(() => spansOf(shown), [shown]);
+  const groups = useMemo(() => groupsOf(shown), [shown]);
   const onLayout = useCallback((b: Box[]) => {
     boxesRef.current = b;
   }, []);
@@ -79,7 +92,7 @@ export default function LayoutArranger({
       const s = st.current;
       if (s.drag && commit) {
         const next = s.list;
-        if (next.some((it, i) => it.id !== order[i]?.id)) onCommit(next);
+        if (next.some((it, i) => it.id !== order[i]?.id || it.section !== order[i]?.section)) onCommit(next);
       }
       s.pending = null;
       s.drag = null;
@@ -113,7 +126,12 @@ export default function LayoutArranger({
           const now = performance.now();
           if (s.cand?.id !== item.id) s.cand = { id: item.id, since: now };
           else if (now - s.cand.since > DWELL_MS && s.lastSwap !== item.id) {
-            const next = dropBlock(s.list, s.drag.group, s.drag.id, item.id);
+            // Snap to the edge of the target's unit so units are never split.
+            const unit = unitOf(s.list, item.id);
+            const from = s.list.findIndex((x) => x.id === s.drag!.id);
+            const to = s.list.findIndex((x) => x.id === item.id);
+            const edge = from < to ? unit[unit.length - 1] : unit[0];
+            const next = dropIntoSection(s.list, s.drag.group, s.drag.id, edge);
             s.list = next;
             s.lastSwap = item.id;
             setPreview(next);
@@ -136,7 +154,8 @@ export default function LayoutArranger({
       s.py = e.clientY;
       if (s.pending && !s.drag && Math.hypot(e.clientX - s.pending.x, e.clientY - s.pending.y) > 6) {
         const { id, rect } = s.pending;
-        const group = selected.has(id) && selected.size > 1 ? new Set(selected) : new Set([id]);
+        // A tile always drags its whole unit (front + back, all schematics) unless a selection is being moved.
+        const group = selected.has(id) && selected.size > 1 ? new Set(selected) : new Set(unitOf(order, id));
         const k = Math.min(1, 300 / rect.width);
         s.drag = {
           id,
@@ -185,6 +204,7 @@ export default function LayoutArranger({
         items={shown}
         ratios={shownRatios}
         spans={spans}
+        groups={groups}
         mode={prefs.mode}
         size={prefs.size}
         gap={prefs.gap}

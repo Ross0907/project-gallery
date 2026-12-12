@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { computeLayout, type Box, type LayoutMode } from "@/lib/layout";
+import { computeLayout, SECTION_HEADER, type Box, type LayoutMode } from "@/lib/layout";
 
 interface GalleryLayoutProps<T> {
   items: T[];
@@ -10,6 +10,10 @@ interface GalleryLayoutProps<T> {
   gap?: number;
   /** Per-item column span (1 or 2). */
   spans?: number[];
+  /** Per-item section title; consecutive equal sections form a titled block. */
+  sections?: (string | null)[];
+  /** Per-item unit key; consecutive equal keys are kept together (masonry). */
+  groups?: string[];
   getKey: (item: T) => string;
   /** Called with the computed boxes (container coordinates) after each layout. */
   onLayout?: (boxes: Box[]) => void;
@@ -27,6 +31,8 @@ export default function GalleryLayout<T>({
   size,
   gap = 8,
   spans,
+  sections,
+  groups,
   getKey,
   onLayout,
   renderTile,
@@ -47,8 +53,8 @@ export default function GalleryLayout<T>({
   const effectiveSize = width > 0 && width < 640 ? Math.min(size, Math.max(110, width / 2.6)) : size;
 
   const layout = useMemo(
-    () => computeLayout(mode, ratios, width, effectiveSize, gap, spans),
-    [mode, ratios, width, effectiveSize, gap, spans]
+    () => computeLayout(mode, ratios, width, effectiveSize, gap, spans, sections, groups),
+    [mode, ratios, width, effectiveSize, gap, spans, sections, groups]
   );
   useLayoutEffect(() => {
     onLayout?.(layout.boxes);
@@ -65,6 +71,15 @@ export default function GalleryLayout<T>({
 
   return (
     <div ref={ref} className={`relative w-full ${animate ? "gallery-animate" : ""}`} style={{ height: layout.height }}>
+      {layout.headers?.map((h) => (
+        <h2
+          key={`h-${h.index}`}
+          className="gallery-section-title absolute left-0 right-0"
+          style={{ transform: `translate3d(0, ${h.y}px, 0)`, height: SECTION_HEADER }}
+        >
+          {h.title}
+        </h2>
+      ))}
       {layout.boxes.map((box) => {
         const item = items[box.index];
         if (!item) return null;

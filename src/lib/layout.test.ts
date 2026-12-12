@@ -118,3 +118,20 @@ describe("large tiles (span 2)", () => {
     expect(boxes[3].height).toBeGreaterThan(200);
   });
 });
+
+describe("masonry units (front/back kept together)", () => {
+  it("a normal pair sits side by side on one row; a large pair stacks", () => {
+    const r = [1.8, 1.8, 1.3, 1.3, 1.5, 1.5, 1.4];
+    const g = ["wired", "wired", "afe", "afe", "hat", "hat", "x"];
+    const { boxes } = masonryLayout(r, 1000, 230, 10, [2, 2, 1, 1, 1, 1, 1], g);
+    // large pair: same x, second directly below the first
+    expect(boxes[1].x).toBeCloseTo(boxes[0].x);
+    expect(boxes[1].y).toBeCloseTo(boxes[0].y + boxes[0].height + 10);
+    // normal pairs: same row, adjacent
+    for (const [a, b] of [[2, 3], [4, 5]]) {
+      expect(boxes[b].y).toBeCloseTo(boxes[a].y);
+      expect(boxes[b].height).toBeCloseTo(boxes[a].height);
+      expect(boxes[b].x).toBeCloseTo(boxes[a].x + boxes[a].width + 10);
+    }
+  });
+});

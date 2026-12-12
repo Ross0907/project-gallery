@@ -44,7 +44,7 @@ export default function ViewControls({
         <span className="hidden sm:inline">Size</span>
         <input
           type="range"
-          min={140}
+          min={110}
           max={420}
           step={10}
           value={prefs.size}

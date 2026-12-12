@@ -15,7 +15,12 @@ export interface Box {
 export interface LayoutResult {
   boxes: Box[];
   height: number;
+  /** Section headings (when items carry sections): top of the heading strip + its title. */
+  headers?: { y: number; title: string; index: number }[];
 }
+
+/** Height reserved above each titled section for its heading. */
+export const SECTION_HEADER = 40;
 
 export type LayoutMode = "justified" | "masonry" | "grid";
 
@@ -134,25 +139,34 @@ function justifiedRows(
 }
 
 /**
- * Balanced masonry: each tile goes into the currently shortest column, so
- * columns end at nearly the same height (unlike round-robin).
+ * Masonry that keeps related images together. Consecutive items with the same
+ * group key (e.g. a board's front and back, or a project's schematics) form a
+ * unit that is never split:
+ *  - large items (span 2) stack top-and-bottom in a two-column slot;
+ *  - normal items sit side by side in one row spanning as many columns as
+ *    there are items (wrapping onto more rows only if they exceed the columns).
+ * Units are then placed like balanced masonry: each goes into the run of
+ * columns whose tallest column is lowest.
  */
 export function masonryLayout(
   ratios: number[],
   containerWidth: number,
   targetColumnWidth: number,
   gap: number,
-  spans: number[] = []
+  spans: number[] = [],
+  groups: (string | null | undefined)[] = []
 ): LayoutResult {
   const n = ratios.length;
   if (n === 0 || containerWidth <= 0) return { boxes: [], height: 0 };
-  const cols = Math.max(1, Math.round((containerWidth + gap) / (targetColumnWidth + gap)));
+  const raw = Math.max(1, Math.round((containerWidth + gap) / (targetColumnWidth + gap)));
+  // Units are mostly pairs, so an even column count tiles without a stranded column.
+  const cols = groups.some(Boolean) && raw > 1 ? Math.max(2, Math.round(raw / 2) * 2) : raw;
   const colW = (containerWidth - gap * (cols - 1)) / cols;
+  const slotW = (s: number) => s * colW + (s - 1) * gap;
   const heights = new Array<number>(cols).fill(0);
   const boxes: Box[] = [];
-  for (let k = 0; k < n; k++) {
-    const s = Math.min(cols, Math.max(1, spans[k] ?? 1));
-    // pick the run of `s` columns whose tallest column is lowest
+
+  const place = (s: number) => {
     let c = 0;
     let best = Infinity;
     for (let q = 0; q + s <= cols; q++) {
@@ -162,11 +176,50 @@ export function masonryLayout(
         c = q;
       }
     }
-    const w = s * colW + (s - 1) * gap;
-    const h = w / clampRatio(ratios[k]);
-    boxes.push({ index: k, x: c * (colW + gap), y: best, width: w, height: h });
-    for (let q = c; q < c + s; q++) heights[q] = best + h + gap;
+    return { c, y: best };
+  };
+
+  let i = 0;
+  while (i < n) {
+    let j = i + 1;
+    const key = groups[i];
+    if (key) while (j < n && groups[j] === key) j++;
+    const idx = Array.from({ length: j - i }, (_, k) => i + k);
+    const large = idx.some((k) => (spans[k] ?? 1) > 1);
+
+    if (large) {
+      // stack top-and-bottom in a two-column slot
+      const s = Math.min(cols, 2);
+      const { c, y } = place(s);
+      const w = slotW(s);
+      let yy = y;
+      for (const k of idx) {
+        const h = w / clampRatio(ratios[k]);
+        boxes.push({ index: k, x: c * (colW + gap), y: yy, width: w, height: h });
+        yy += h + gap;
+      }
+      for (let q = c; q < c + s; q++) heights[q] = yy;
+    } else {
+      // side by side; split into rows of at most `cols` items
+      for (let r0 = 0; r0 < idx.length; r0 += cols) {
+        const row = idx.slice(r0, r0 + cols);
+        const s = row.length;
+        const { c, y } = place(s);
+        const w = slotW(s);
+        const sum = row.reduce((acc, k) => acc + clampRatio(ratios[k]), 0);
+        const h = (w - gap * (s - 1)) / sum;
+        let x = c * (colW + gap);
+        row.forEach((k, m) => {
+          const bw = m === s - 1 ? c * (colW + gap) + w - x : clampRatio(ratios[k]) * h;
+          boxes.push({ index: k, x, y, width: bw, height: h });
+          x += bw + gap;
+        });
+        for (let q = c; q < c + s; q++) heights[q] = y + h + gap;
+      }
+    }
+    i = j;
   }
+  boxes.sort((a, b) => a.index - b.index);
   return { boxes, height: Math.max(0, Math.max(...heights) - gap) };
 }
 
@@ -208,15 +261,60 @@ export function gridLayout(
   return { boxes, height: rows * h + (rows - 1) * gap };
 }
 
+/**
+ * Lay out consecutive runs of items that share a section as separate blocks,
+ * one under the other, each with its own heading. Inside a block the chosen
+ * engine runs as usual, so a project's images always stay together.
+ */
 export function computeLayout(
   mode: LayoutMode,
   ratios: number[],
   containerWidth: number,
   size: number,
   gap: number,
-  spans: number[] = []
+  spans: number[] = [],
+  sections: (string | null | undefined)[] = [],
+  groups: (string | null | undefined)[] = []
 ): LayoutResult {
-  if (mode === "masonry") return masonryLayout(ratios, containerWidth, size * 1.25, gap, spans);
+  if (!sections.some((x) => x)) return computeBlock(mode, ratios, containerWidth, size, gap, spans, groups);
+  const boxes: Box[] = [];
+  const headers: { y: number; title: string; index: number }[] = [];
+  let y = 0;
+  let start = 0;
+  for (let k = 1; k <= ratios.length; k++) {
+    if (k < ratios.length && (sections[k] || "") === (sections[start] || "")) continue;
+    const title = sections[start] || "";
+    if (title) {
+      if (y > 0) y += 14; // breathing room between sections
+      headers.push({ y, title, index: start });
+      y += SECTION_HEADER;
+    }
+    const block = computeBlock(
+      mode,
+      ratios.slice(start, k),
+      containerWidth,
+      size,
+      gap,
+      spans.slice(start, k),
+      groups.slice(start, k)
+    );
+    for (const b of block.boxes) boxes.push({ ...b, index: b.index + start, y: b.y + y });
+    y += block.height + gap;
+    start = k;
+  }
+  return { boxes, height: Math.max(0, y - gap), headers };
+}
+
+function computeBlock(
+  mode: LayoutMode,
+  ratios: number[],
+  containerWidth: number,
+  size: number,
+  gap: number,
+  spans: number[],
+  groups: (string | null | undefined)[] = []
+): LayoutResult {
+  if (mode === "masonry") return masonryLayout(ratios, containerWidth, size * 1.25, gap, spans, groups);
   if (mode === "grid") return gridLayout(ratios.length, containerWidth, size * 1.25, gap, 4 / 3, spans);
   return justifiedLayout(ratios, containerWidth, size, gap, spans);
 }
@@ -251,4 +349,17 @@ export function dropBlock<T extends { id: string }>(
   const rest = list.filter((x) => !selectedIds.has(x.id));
   const overInRest = rest.findIndex((x) => x.id === overId);
   return moveBlock(list, (x) => selectedIds.has(x.id), from < to ? overInRest + 1 : overInRest);
+}
+
+/** dropBlock, plus the moved items join the section of the item they were dropped on. */
+export function dropIntoSection<T extends { id: string; section?: string | null }>(
+  list: T[],
+  selectedIds: Set<string>,
+  activeId: string,
+  overId: string
+): T[] {
+  const next = dropBlock(list, selectedIds, activeId, overId);
+  if (next === list) return list;
+  const section = list.find((x) => x.id === overId)?.section ?? null;
+  return next.map((x) => (selectedIds.has(x.id) && (x.section ?? null) !== section ? { ...x, section } : x));
 }
