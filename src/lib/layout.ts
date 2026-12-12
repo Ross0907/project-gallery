@@ -164,60 +164,189 @@ export function masonryLayout(
   const colW = (containerWidth - gap * (cols - 1)) / cols;
   const slotW = (s: number) => s * colW + (s - 1) * gap;
   const heights = new Array<number>(cols).fill(0);
+  const owner = new Array<number>(cols).fill(-1); // unit that last filled each column
   const boxes: Box[] = [];
+  const units: { boxes: Box[]; c: number; s: number; stack: boolean }[] = [];
+  // Tuned on the real gallery: 0% holes at desktop widths, ~2-3% on phones.
+  const T = { stretch: 0.22, waste: 6, pit: 1.2, widen: 0.3 };
+  const MAX_STRETCH = T.stretch; // tiles are cover-cropped, so a small stretch is invisible
 
-  const place = (s: number) => {
-    let c = 0;
-    let best = Infinity;
-    for (let q = 0; q + s <= cols; q++) {
-      const top = Math.max(...heights.slice(q, q + s));
-      if (top < best - 1) {
-        best = top;
-        c = q;
-      }
-    }
-    return { c, y: best };
+  /** Lay a row of items side by side across `s` columns starting at column c, top y. */
+  const rowBoxes = (row: number[], c: number, s: number, y: number) => {
+    const w = slotW(s);
+    const sum = row.reduce((acc, k) => acc + clampRatio(ratios[k]), 0);
+    const h = (w - gap * (row.length - 1)) / sum;
+    let x = c * (colW + gap);
+    return row.map((k, m) => {
+      const bw = m === row.length - 1 ? c * (colW + gap) + w - x : clampRatio(ratios[k]) * h;
+      const box = { index: k, x, y, width: bw, height: h };
+      x += bw + gap;
+      return box;
+    });
+  };
+  const stackBoxes = (idx: number[], c: number, s: number, y: number) => {
+    const w = slotW(s);
+    let yy = y;
+    return idx.map((k) => {
+      const h = w / clampRatio(ratios[k]);
+      const box = { index: k, x: c * (colW + gap), y: yy, width: w, height: h };
+      yy += h + gap;
+      return box;
+    });
+  };
+  const unitHeight = (bs: Box[]) => Math.max(...bs.map((b) => b.y + b.height)) - bs[0].y;
+
+  /** How far a unit can be stretched down (in px) to meet `target`, or -1 if not allowed. */
+  const stretchable = (u: number, target: number) => {
+    const U = units[u];
+    for (let q = U.c; q < U.c + U.s; q++) if (owner[q] !== u) return -1; // something already sits on it
+    const bottom = heights[U.c] - gap;
+    const d = target - gap - bottom;
+    if (d <= 0) return 0;
+    const ref = U.stack ? U.boxes[U.boxes.length - 1].height : U.boxes[0].height;
+    return d <= ref * MAX_STRETCH ? d : -1;
   };
 
-  let i = 0;
-  while (i < n) {
-    let j = i + 1;
-    const key = groups[i];
-    if (key) while (j < n && groups[j] === key) j++;
-    const idx = Array.from({ length: j - i }, (_, k) => i + k);
-    const large = idx.some((k) => (spans[k] ?? 1) > 1);
+  /** Score a candidate placement: low top, little unfillable gap, no stranded 1-column pits. */
+  const score = (c: number, s: number, extra: number, uh: number) => {
+    const top = Math.max(...heights.slice(c, c + s));
+    let waste = 0;
+    const seen = new Set<number>();
+    for (let q = c; q < c + s; q++) {
+      const gapH = top - heights[q];
+      if (gapH <= 1) continue;
+      const u = owner[q];
+      if (u >= 0 && !seen.has(u)) {
+        seen.add(u);
+        if (stretchable(u, top) >= 0) continue;
+      } else if (u >= 0 && stretchable(u, top) >= 0) continue;
+      waste += gapH;
+    }
+    let pit = 0;
+    const isPit = (q: number, newH: number) => {
+      if (q < 0 || q >= cols) return false;
+      const l = q - 1 < 0 ? Infinity : q - 1 >= c && q - 1 < c + s ? newH : heights[q - 1];
+      const r = q + 1 >= cols ? Infinity : q + 1 >= c && q + 1 < c + s ? newH : heights[q + 1];
+      return heights[q] < Math.min(l, r) - colW * 0.35;
+    };
+    const newH = top + uh + gap;
+    if (isPit(c - 1, newH)) pit += colW * T.pit;
+    if (isPit(c + s, newH)) pit += colW * T.pit;
+    return top + (T.waste * waste) / s + pit + extra;
+  };
 
-    if (large) {
-      // stack top-and-bottom in a two-column slot
-      const s = Math.min(cols, 2);
-      const { c, y } = place(s);
-      const w = slotW(s);
-      let yy = y;
-      for (const k of idx) {
-        const h = w / clampRatio(ratios[k]);
-        boxes.push({ index: k, x: c * (colW + gap), y: yy, width: w, height: h });
-        yy += h + gap;
+  type Spec = { make: (c: number, s: number, y: number) => Box[]; opts: number[]; stack: boolean; rowIdx?: number[] };
+  const specs: Spec[] = [];
+  {
+    let i = 0;
+    while (i < n) {
+      let j = i + 1;
+      const key = groups[i];
+      if (key) while (j < n && groups[j] === key) j++;
+      const idx = Array.from({ length: j - i }, (_, k) => i + k);
+      if (idx.some((k) => (spans[k] ?? 1) > 1)) {
+        specs.push({ make: (c, s, y) => stackBoxes(idx, c, s, y), opts: [Math.min(cols, 2)], stack: true });
+      } else {
+        for (let r0 = 0; r0 < idx.length; r0 += cols) {
+          const row = idx.slice(r0, r0 + cols);
+          const s0 = row.length;
+          const opts = [s0];
+          if (s0 + 1 <= cols && s0 >= 2) opts.push(s0 + 1);
+          specs.push({ make: (c, s, y) => rowBoxes(row, c, s, y), opts, stack: false, rowIdx: row });
+        }
       }
-      for (let q = c; q < c + s; q++) heights[q] = yy;
-    } else {
-      // side by side; split into rows of at most `cols` items
-      for (let r0 = 0; r0 < idx.length; r0 += cols) {
-        const row = idx.slice(r0, r0 + cols);
-        const s = row.length;
-        const { c, y } = place(s);
-        const w = slotW(s);
-        const sum = row.reduce((acc, k) => acc + clampRatio(ratios[k]), 0);
-        const h = (w - gap * (s - 1)) / sum;
-        let x = c * (colW + gap);
-        row.forEach((k, m) => {
-          const bw = m === s - 1 ? c * (colW + gap) + w - x : clampRatio(ratios[k]) * h;
-          boxes.push({ index: k, x, y, width: bw, height: h });
-          x += bw + gap;
-        });
-        for (let q = c; q < c + s; q++) heights[q] = y + h + gap;
+      i = j;
+    }
+  }
+
+  /** All candidate (column, span) placements of a unit with their scores. */
+  const candidates = (sp: Spec) => {
+    const out: { c: number; s: number; v: number; uh: number }[] = [];
+    for (const w of sp.opts) {
+      if (w > cols) continue;
+      const extra = (w - sp.opts[0]) * colW * T.widen;
+      const uh = unitHeight(sp.make(0, w, 0));
+      for (let q = 0; q + w <= cols; q++) out.push({ c: q, s: w, v: score(q, w, extra, uh), uh });
+    }
+    return out;
+  };
+
+  /** Loose unit: item m goes in column c+m, each at its own column's height (adjacent, masonry-style). */
+  const placeLoose = (row: number[]) => {
+    const w = row.length;
+    let bestC = 0;
+    let bestV = Infinity;
+    for (let c = 0; c + w <= cols; c++) {
+      const hs = heights.slice(c, c + w);
+      const v = Math.max(...hs) + (Math.max(...hs) - Math.min(...hs)) * 0.25 + hs.reduce((a, b) => a + b, 0) / w;
+      if (v < bestV - 0.5) {
+        bestV = v;
+        bestC = c;
       }
     }
-    i = j;
+    row.forEach((k, m) => {
+      const q = bestC + m;
+      const h = colW / clampRatio(ratios[k]);
+      const box = { index: k, x: q * (colW + gap), y: heights[q], width: colW, height: h };
+      const id = units.length;
+      units.push({ boxes: [box], c: q, s: 1, stack: false });
+      boxes.push(box);
+      heights[q] = box.y + h + gap;
+      owner[q] = id;
+    });
+  };
+
+  specs.forEach((sp) => {
+    if (!sp.stack && sp.rowIdx && sp.rowIdx.length <= cols) {
+      placeLoose(sp.rowIdx);
+      return;
+    }
+    const cands = candidates(sp);
+    let best = cands[0];
+    let bestV = Infinity;
+    for (const cd of cands) {
+      const v = cd.v;
+      if (v < bestV - 0.5) {
+        bestV = v;
+        best = cd;
+      }
+    }
+    const { c, s } = best;
+    const top = Math.max(...heights.slice(c, c + s));
+    // stretch the units underneath to meet this one, where that is invisible
+    const done = new Set<number>();
+    for (let q = c; q < c + s; q++) {
+      const u = owner[q];
+      if (u < 0 || done.has(u)) continue;
+      done.add(u);
+      const d = stretchable(u, top);
+      if (d > 0) {
+        const U = units[u];
+        if (U.stack) U.boxes[U.boxes.length - 1].height += d;
+        else for (const bx of U.boxes) bx.height += d;
+        for (let r = U.c; r < U.c + U.s; r++) heights[r] = top;
+      }
+    }
+    const bs = sp.make(c, s, top);
+    const id = units.length;
+    units.push({ boxes: bs, c, s, stack: sp.stack });
+    boxes.push(...bs);
+    const h = unitHeight(bs);
+    for (let q = c; q < c + s; q++) {
+      heights[q] = top + h + gap;
+      owner[q] = id;
+    }
+  });
+  // close the ragged bottom where it's invisible
+  const finalTop = Math.max(...heights);
+  for (let u = 0; u < units.length; u++) {
+    const U = units[u];
+    const d = stretchable(u, finalTop);
+    if (d > 0) {
+      if (U.stack) U.boxes[U.boxes.length - 1].height += d;
+      else for (const bx of U.boxes) bx.height += d;
+      for (let r = U.c; r < U.c + U.s; r++) heights[r] = finalTop;
+    }
   }
   boxes.sort((a, b) => a.index - b.index);
   return { boxes, height: Math.max(0, Math.max(...heights) - gap) };
