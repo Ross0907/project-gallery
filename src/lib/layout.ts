@@ -318,8 +318,8 @@ export function masonryLayout(
     const run: Unit[] = [];
     // schematics never go beside a block (they'd be too small to read): they flow full width below
     const isSch = (u: Unit) => u.key.endsWith("::schematics");
-    for (let j = i; j < units.length && !startsBlock(units[j]); j++) run.push(units[j]);
-    void isSch;
+    // only the boards that follow go beside a block; schematics and plots start the rows below
+    for (let j = i; j < units.length && !startsBlock(units[j]) && !isSch(units[j]); j++) run.push(units[j]);
     const bw0 = stacks.reduce((a, u) => a + u.span * colW + (u.span - 1) * gap, 0) + gap * (stacks.length - 1);
     const maxBw = W - colW * 1.5 - gap;
     if (maxBw < colW || !run.length) {
@@ -393,7 +393,7 @@ export function masonryLayout(
           const leftShort = leftover.length > 0 && W / leftover.reduce((acc, u) => acc + aspect(u), 0) > rowH * 1.6;
           const cost =
             3 * Math.abs(Math.log(bw / bw0)) +
-            0.5 * leftover.length +
+            25 * leftover.length +
             (leftShort ? 2 : 0) +
             6 * Math.log(Math.max(...imgH) / Math.min(...imgH)) +
             Math.abs(Math.log(imgH.reduce((q, h) => q + h, 0) / imgH.length / (rowH * 1.25))) +
