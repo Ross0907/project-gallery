@@ -303,27 +303,39 @@ export function masonryLayout(
     const hb = (w: number) => blockGeom(stacks, w).Hb;
     const a1 = (hb(bw0 * 1.1) - hb(bw0 * 0.9)) / (bw0 * 0.2);
     const b1 = hb(bw0) - a1 * bw0;
-    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: 0, g: 1 };
+    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: 0, rows: [] as Unit[][] };
     const maxBw2 = W - colW * 1.1 - gap;
-    for (const g of [1, 2]) {
-      for (let k = 1; k <= run.length; k++) {
-        const us = run.slice(0, k);
-        // rows of g units; a row's natural height = (rw - inner gaps) / (sum of aspects)
-        const rows: Unit[][] = [];
-        for (let r = 0; r < us.length; r += g) rows.push(us.slice(r, r + g));
-        const S = rows.reduce((acc, row) => acc + 1 / row.reduce((q, u) => q + aspect(u), 0), 0);
-        const c0 =
-          rows.reduce((acc, row) => {
-            const inner = gap * (row.reduce((q, u) => q + u.idx.length, 0) - 1);
-            return acc + (W - gap - inner) / row.reduce((q, u) => q + aspect(u), 0);
-          }, 0) + gap * (rows.length - 1);
+    // every way to split the first k units into consecutive rows of 1-3 units
+    const splits = (us: Unit[]): Unit[][][] => {
+      if (!us.length) return [[]];
+      const out: Unit[][][] = [];
+      for (let r = 1; r <= Math.min(3, us.length); r++)
+        for (const rest of splits(us.slice(r))) out.push([us.slice(0, r), ...rest]);
+      return out;
+    };
+    for (let k = 1; k <= Math.min(run.length, 8); k++) {
+      for (const rows of splits(run.slice(0, k))) {
+        const A = rows.map((row) => row.reduce((q, u) => q + aspect(u), 0));
+        const inner = rows.map((row) => gap * (row.reduce((q, u) => q + u.idx.length, 0) - 1));
+        const S = A.reduce((acc, a) => acc + 1 / a, 0);
+        const c0 = rows.reduce((acc, _r, m) => acc + (W - gap - inner[m]) / A[m], 0) + gap * (rows.length - 1);
         const bw = (c0 - b1) / (a1 + S);
         if (!(bw >= colW * 0.8) || bw > maxBw2) continue;
+        // a block stays close to the size you set (75-140%); the rows beside it adapt instead
+        const outside = bw < bw0 * 0.75 || bw > bw0 * 1.4;
+        const rw = W - bw - gap;
+        const hs = rows.map((_r, m) => (rw - inner[m]) / A[m]);
         const leftover = run.slice(k);
         const leftShort = leftover.length > 0 && W / leftover.reduce((acc, u) => acc + aspect(u), 0) > rowH * 1.6;
         const cost =
-          3 * Math.abs(Math.log(bw / bw0)) + 0.5 * leftover.length + (leftShort ? 2 : 0) + (g === 2 ? 1.2 : 0);
-        if (cost < best.cost) best = { cost, bw, k, g };
+          3 * Math.abs(Math.log(bw / bw0)) +
+          0.5 * leftover.length +
+          (leftShort ? 2 : 0) +
+          // small boards stay small: rows of even height, near a normal tile's height
+          2 * Math.log(Math.max(...hs) / Math.min(...hs)) +
+          Math.abs(Math.log(hs.reduce((q, h) => q + h, 0) / hs.length / (rowH * 1.25))) +
+          (outside ? 20 : 0);
+        if (cost < best.cost) best = { cost, bw, k, rows };
       }
     }
     const { bw, k } = best;
@@ -341,9 +353,7 @@ export function masonryLayout(
     const rx = left ? bw + gap : 0;
     const rw = W - bw - gap;
     let yy = y;
-    const gsz = best.g;
-    const rowsB: Unit[][] = [];
-    for (let r = 0; r < k; r += gsz) rowsB.push(run.slice(r, Math.min(k, r + gsz)));
+    const rowsB = best.rows;
     rowsB.forEach((row, m) => {
       const A = row.reduce((q, u) => q + aspect(u), 0);
       const inner = gap * (row.reduce((q, u) => q + u.idx.length, 0) - 1);
