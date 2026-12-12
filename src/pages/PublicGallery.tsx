@@ -4,6 +4,7 @@ import GalleryLayout from "@/components/GalleryLayout";
 import Lightbox from "@/components/Lightbox";
 import ViewControls from "@/components/ViewControls";
 import ContactLinks from "@/components/ContactLinks";
+import PublicPdfs, { usePublicPdfs } from "@/components/PublicPdfs";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery } from "@tanstack/react-query";
 import { groupsOf, spansOf, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
@@ -27,6 +28,7 @@ export default function PublicGallery() {
     staleTime: 5 * 60 * 1000,
   });
 
+  const { data: pdfs = [] } = usePublicPdfs();
   const { ratios, report } = useAspectRatios(items);
   const spans = useMemo(() => spansOf(items), [items]);
   const groups = useMemo(() => groupsOf(items), [items]);
@@ -41,6 +43,11 @@ export default function PublicGallery() {
               Roshan Tripathy — selected work and project documentation.
             </p>
             <ContactLinks className="mt-3" />
+            {pdfs.length > 0 && (
+              <a href="#documents" className="inline-block mt-2 text-xs text-muted-foreground hover:text-foreground underline underline-offset-4">
+                Documents ({pdfs.length}) ↓
+              </a>
+            )}
           </div>
           {items.length > 0 && <ViewControls prefs={prefs} onChange={setPrefs} />}
         </div>
@@ -97,6 +104,8 @@ export default function PublicGallery() {
             </p>
           </>
         )}
+
+        <PublicPdfs pdfs={pdfs} />
 
         <footer className="mt-12 border-t border-border pt-6 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">Get in touch</p>

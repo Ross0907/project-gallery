@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback } from "react";
-import { Upload, Link, Trash2, FileText, Copy, Check, ExternalLink } from "lucide-react";
+import { Upload, Link, Trash2, FileText, Copy, Check, ExternalLink, Globe, Lock } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -23,6 +23,45 @@ interface HostedPdf {
   file_name: string;
   file_size: number | null;
   created_at: string;
+  is_public: boolean;
+}
+
+/** Click to rename; Enter or leaving the field saves, Escape cancels. */
+function EditableTitle({ value, onSave }: { value: string; onSave: (v: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  if (!editing)
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setDraft(value);
+          setEditing(true);
+        }}
+        className="text-foreground font-medium truncate text-left hover:underline underline-offset-4"
+        title="Click to rename"
+      >
+        {value}
+      </button>
+    );
+  const commit = () => {
+    setEditing(false);
+    const v = draft.trim();
+    if (v && v !== value) onSave(v);
+  };
+  return (
+    <Input
+      autoFocus
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") commit();
+        if (e.key === "Escape") setEditing(false);
+      }}
+      className="h-7 max-w-sm bg-input border-border text-foreground text-sm"
+    />
+  );
 }
 
 function CopyButton({ url }: { url: string }) {
@@ -64,11 +103,26 @@ export default function PdfHostTab() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("hosted_pdfs")
-        .select("id, title, storage_path, public_url, file_name, file_size, created_at")
+        .select("id, title, storage_path, public_url, file_name, file_size, created_at, is_public")
         .order("created_at", { ascending: false });
       if (error) throw error;
       return data as HostedPdf[];
     },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, patch }: { id: string; patch: { title?: string; is_public?: boolean } }) => {
+      const { error } = await supabase.from("hosted_pdfs").update(patch).eq("id", id);
+      if (error) throw error;
+    },
+    onSuccess: (_d, { patch }) => {
+      queryClient.invalidateQueries({ queryKey: ["hosted-pdfs"] });
+      queryClient.invalidateQueries({ queryKey: ["hosted-pdfs-public"] });
+      if (patch.is_public !== undefined)
+        toast.success(patch.is_public ? "Shown in the public Documents section" : "Hidden from the public page");
+      else toast.success("Renamed");
+    },
+    onError: () => toast.error("Couldn't save the change"),
   });
 
   const deleteMutation = useMutation({
@@ -208,7 +262,7 @@ export default function PdfHostTab() {
       <div className="flex items-start gap-3 p-4 rounded-lg bg-primary/10 border border-primary/20">
         <Link className="w-4 h-4 text-primary mt-0.5 shrink-0" />
         <p className="text-sm text-primary/90">
-          Hosted PDFs get a permanent public URL. Recipients can open the link in any browser — it renders the PDF directly without needing to download it.
+          Hosted PDFs get a permanent link you can share. Only the ones you switch to Public are listed in the Documents section of the gallery.
         </p>
       </div>
 
@@ -240,7 +294,7 @@ export default function PdfHostTab() {
                 {/* Info */}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <p className="text-foreground font-medium truncate">{pdf.title}</p>
+                    <EditableTitle value={pdf.title} onSave={(title) => updateMutation.mutate({ id: pdf.id, patch: { title } })} />
                     {pdf.file_size && (
                       <span className="text-muted-foreground text-xs bg-secondary px-2 py-0.5 rounded-full">
                         {formatSize(pdf.file_size)}
@@ -270,6 +324,19 @@ export default function PdfHostTab() {
                 {/* Right side */}
                 <div className="flex flex-col items-end gap-2 shrink-0">
                   <span className="text-muted-foreground text-xs">{formatDate(pdf.created_at)}</span>
+                  <button
+                    type="button"
+                    onClick={() => updateMutation.mutate({ id: pdf.id, patch: { is_public: !pdf.is_public } })}
+                    className={`flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border transition-colors ${
+                      pdf.is_public
+                        ? "border-primary/40 bg-primary/10 text-primary"
+                        : "border-border text-muted-foreground hover:text-foreground"
+                    }`}
+                    title={pdf.is_public ? "Listed on the public gallery — click to hide" : "Not listed — click to show it on the public gallery"}
+                  >
+                    {pdf.is_public ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                    {pdf.is_public ? "Public" : "Private"}
+                  </button>
                   <button
                     onClick={() => setDeleteTarget(pdf)}
                     className="text-muted-foreground hover:text-destructive transition-colors"

@@ -68,6 +68,7 @@ export type Database = {
           file_name: string
           file_size: number | null
           id: string
+          is_public: boolean
           public_url: string
           storage_path: string
           title: string
@@ -78,6 +79,7 @@ export type Database = {
           file_name: string
           file_size?: number | null
           id?: string
+          is_public?: boolean
           public_url: string
           storage_path: string
           title: string
@@ -88,6 +90,7 @@ export type Database = {
           file_name?: string
           file_size?: number | null
           id?: string
+          is_public?: boolean
           public_url?: string
           storage_path?: string
           title?: string
