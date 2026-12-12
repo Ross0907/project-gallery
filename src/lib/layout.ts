@@ -333,41 +333,70 @@ export function masonryLayout(
     const hb = (w: number) => blockGeom(stacks, w).Hb;
     const a1 = (hb(bw0 * 1.1) - hb(bw0 * 0.9)) / (bw0 * 0.2);
     const b1 = hb(bw0) - a1 * bw0;
-    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: 0, rows: [] as Unit[][] };
+    // A unit beside a block is laid side by side, or (for a pair of wide images) top-and-bottom.
+    // Its width at row height h is alpha*h + beta, so each row and the whole column stay linear.
+    type Lay = { u: Unit; st: boolean };
+    const alpha = (l: Lay) => (l.st ? 1 / l.u.idx.reduce((q, kk) => q + 1 / r(kk), 0) : aspect(l.u));
+    const beta = (l: Lay) => (l.st ? -gap * (l.u.idx.length - 1) * alpha(l) : gap * (l.u.idx.length - 1));
+    const canStack = (u: Unit) => u.idx.length === 2 && u.idx.every((kk) => r(kk) >= 0.9);
+    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: 0, rows: [] as Lay[][] };
     const maxBw2 = W - colW * 1.1 - gap;
-    // every way to split the first k units into consecutive rows of 1-3 units
     const splits = (us: Unit[]): Unit[][][] => {
       if (!us.length) return [[]];
       const out: Unit[][][] = [];
-      for (let r = 1; r <= Math.min(3, us.length); r++)
-        for (const rest of splits(us.slice(r))) out.push([us.slice(0, r), ...rest]);
+      for (let q = 1; q <= Math.min(3, us.length); q++)
+        for (const rest of splits(us.slice(q))) out.push([us.slice(0, q), ...rest]);
       return out;
     };
-    for (let k = 1; k <= Math.min(run.length, 8); k++) {
-      for (const rows of splits(run.slice(0, k))) {
-        const A = rows.map((row) => row.reduce((q, u) => q + aspect(u), 0));
-        const inner = rows.map((row) => gap * (row.reduce((q, u) => q + u.idx.length, 0) - 1));
-        const S = A.reduce((acc, a) => acc + 1 / a, 0);
-        const c0 = rows.reduce((acc, _r, m) => acc + (W - gap - inner[m]) / A[m], 0) + gap * (rows.length - 1);
-        const bw = (c0 - b1) / (a1 + S);
-        if (!(bw >= colW * 0.8) || bw > maxBw2) continue;
-        // a block stays close to the size you set (75-140%); the rows beside it adapt instead
-        const outside = bw < bw0 * 0.75 || bw > bw0 * 1.4;
-        const rw = W - bw - gap;
-        const hs = rows.map((_r, m) => (rw - inner[m]) / A[m]);
-        const leftover = run.slice(k);
-        const leftShort = leftover.length > 0 && W / leftover.reduce((acc, u) => acc + aspect(u), 0) > rowH * 1.6;
-        const cost =
-          3 * Math.abs(Math.log(bw / bw0)) +
-          0.5 * leftover.length +
-          (leftShort ? 2 : 0) +
-          // small boards stay small: rows of even height, near a normal tile's height
-          2 * Math.log(Math.max(...hs) / Math.min(...hs)) +
-          Math.abs(Math.log(hs.reduce((q, h) => q + h, 0) / hs.length / (rowH * 1.25))) +
-          (outside ? 20 : 0) +
-          // no extreme size differences: rows much shorter or taller than a normal tile cost a lot
-          hs.reduce((acc, h) => acc + 6 * Math.max(0, Math.log((rowH * 1.0) / h)) + 3 * Math.max(0, Math.log(h / (rowH * 2.0))), 0);
-        if (cost < best.cost) best = { cost, bw, k, rows };
+    const stackings = (row: Unit[]): Lay[][] => {
+      let out: Lay[][] = [[]];
+      for (const u of row) {
+        const next: Lay[][] = [];
+        for (const o of out) {
+          next.push([...o, { u, st: false }]);
+          if (canStack(u)) next.push([...o, { u, st: true }]);
+        }
+        out = next;
+      }
+      return out;
+    };
+    for (let k = 1; k <= Math.min(run.length, 6); k++) {
+      for (const split of splits(run.slice(0, k))) {
+        // every combination of side-by-side / stacked for the units in each row
+        let combos: Lay[][][] = [[]];
+        for (const row of split) {
+          const next: Lay[][][] = [];
+          for (const c of combos) for (const lr of stackings(row)) next.push([...c, lr]);
+          combos = next;
+          if (combos.length > 256) break;
+        }
+        for (const rows of combos) {
+          if (rows.length !== split.length) continue;
+          const A = rows.map((row) => row.reduce((q, l) => q + alpha(l), 0));
+          const B = rows.map((row) => row.reduce((q, l) => q + beta(l), 0) + gap * (row.length - 1));
+          const S = A.reduce((acc, x) => acc + 1 / x, 0);
+          const c0 = rows.reduce((acc, _r, m) => acc + (W - gap - B[m]) / A[m], 0) + gap * (rows.length - 1);
+          const bw = (c0 - b1) / (a1 + S);
+          if (!(bw >= colW * 0.8) || bw > maxBw2) continue;
+          // a block stays close to the size you set (75-140%); the rows beside it adapt instead
+          const outside = bw < bw0 * 0.75 || bw > bw0 * 1.4;
+          const rw = W - bw - gap;
+          const hs = rows.map((_r, m) => (rw - B[m]) / A[m]);
+          // judge sizes per image: a stacked image is about half its row's height
+          const imgH = rows.flatMap((row, m) => row.map((l) => (l.st ? (hs[m] - gap) / 2 : hs[m])));
+          const leftover = run.slice(k);
+          const leftShort = leftover.length > 0 && W / leftover.reduce((acc, u) => acc + aspect(u), 0) > rowH * 1.6;
+          const cost =
+            3 * Math.abs(Math.log(bw / bw0)) +
+            0.5 * leftover.length +
+            (leftShort ? 2 : 0) +
+            2 * Math.log(Math.max(...imgH) / Math.min(...imgH)) +
+            Math.abs(Math.log(imgH.reduce((q, h) => q + h, 0) / imgH.length / (rowH * 1.25))) +
+            (outside ? 20 : 0) +
+            imgH.reduce((acc, h) => acc + 6 * Math.max(0, Math.log(rowH / h)) + 3 * Math.max(0, Math.log(h / (rowH * 2.0))), 0) +
+            0.3 * rows.flat().filter((l) => l.st).length;
+          if (cost < best.cost) best = { cost, bw, k, rows };
+        }
       }
     }
     const { bw, k } = best;
@@ -385,15 +414,21 @@ export function masonryLayout(
     const rx = left ? bw + gap : 0;
     const rw = W - bw - gap;
     let yy = y;
-    const rowsB = best.rows;
-    rowsB.forEach((row, m) => {
-      const A = row.reduce((q, u) => q + aspect(u), 0);
-      const inner = gap * (row.reduce((q, u) => q + u.idx.length, 0) - 1);
-      const h = m === rowsB.length - 1 ? y + H - yy : (rw - inner) / A;
+    best.rows.forEach((row, m) => {
+      const A = row.reduce((q, l) => q + alpha(l), 0);
+      const B = row.reduce((q, l) => q + beta(l), 0) + gap * (row.length - 1);
+      const h = m === best.rows.length - 1 ? y + H - yy : (rw - B) / A;
       let xx = rx;
-      row.forEach((u, q) => {
-        const uw = q === row.length - 1 ? rx + rw - xx : ((rw - inner) * aspect(u)) / A + gap * (u.idx.length - 1);
-        expand(u, xx, yy, uw, h);
+      row.forEach((l, q) => {
+        const uw = q === row.length - 1 ? rx + rw - xx : alpha(l) * h + beta(l);
+        if (l.st) {
+          let sy = yy;
+          l.u.idx.forEach((kk, t) => {
+            const ih = t === l.u.idx.length - 1 ? yy + h - sy : uw / r(kk);
+            boxes.push({ index: kk, x: xx, y: sy, width: uw, height: ih });
+            sy += ih + gap;
+          });
+        } else expand(l.u, xx, yy, uw, h);
         xx += uw + gap;
       });
       yy += h + gap;

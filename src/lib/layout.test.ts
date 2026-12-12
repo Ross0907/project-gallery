@@ -86,9 +86,12 @@ describe("masonryLayout (packed mosaic)", () => {
     expect(boxes[1].x).toBeCloseTo(boxes[0].x); // large pair: stacked
     expect(boxes[1].y).toBeGreaterThan(boxes[0].y);
     for (const [p, q] of [[2, 3], [4, 5]]) {
-      expect(boxes[q].y).toBeCloseTo(boxes[p].y); // normal pair: one row
-      expect(boxes[q].height).toBeCloseTo(boxes[p].height);
-      expect(boxes[q].x).toBeCloseTo(boxes[p].x + boxes[p].width + GAP);
+      // a normal pair stays together: side by side at one height, or front directly above back
+      const sideBySide =
+        Math.abs(boxes[q].y - boxes[p].y) < 0.01 && Math.abs(boxes[q].x - (boxes[p].x + boxes[p].width + GAP)) < 0.01;
+      const stacked =
+        Math.abs(boxes[q].x - boxes[p].x) < 0.01 && Math.abs(boxes[q].y - (boxes[p].y + boxes[p].height + GAP)) < 0.01;
+      expect(sideBySide || stacked).toBe(true);
     }
   });
 });
