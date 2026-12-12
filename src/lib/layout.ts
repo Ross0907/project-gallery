@@ -278,11 +278,25 @@ export function masonryLayout(
   while (i < units.length) {
     if (!startsBlock(units[i])) {
       // full-width rows up to the next block
-      const run: Unit[] = [];
+      let run: Unit[] = [];
       while (i < units.length && !startsBlock(units[i])) run.push(units[i++]);
-      // schematics share a row with the next few items so they're readable but not full-width huge
       const isSchU = (u: Unit) => u.key.endsWith("::schematics");
+      if (W < 900) {
+        // phones / tablets: schematics and loose plots may wrap one by one, so no row gets thin
+        const flat = run.flatMap((u) =>
+          (isSchU(u) || u.key.endsWith("::misc")) && u.idx.length > 1
+            ? u.idx.map((kk) => ({ idx: [kk], span: u.span, key: u.key }))
+            : [u]
+        );
+        y += placeRows(flat, 0, y, W, rowH, i >= units.length);
+        continue;
+      }
+      // schematics share a row with the next few items so they're readable but not full-width huge
       let seg: Unit[] = [];
+      // loose plots of a project stay in order but may wrap across rows (keeps every row even)
+      run = run.flatMap((u) =>
+        u.key.endsWith("::misc") && u.idx.length > 1 ? u.idx.map((kk) => ({ idx: [kk], span: u.span, key: u.key })) : [u]
+      );
       for (let q = 0; q < run.length; q++) {
         if (!isSchU(run[q])) {
           seg.push(run[q]);
@@ -296,7 +310,18 @@ export function masonryLayout(
         const row = joinSeg ? [...seg, run[q]] : [run[q]];
         seg = [];
         let A = row.reduce((acc, u) => acc + aspect(u), 0);
-        while (q + 1 < run.length && !isSchU(run[q + 1]) && W / A > cap) {
+        // fill the schematics row up to a comfortable height; a group of loose plots may be
+        // split so only as many plots as needed join (keeps the schematics a readable size)
+        const capS = rowH * 1.7;
+        while (q + 1 < run.length && !isSchU(run[q + 1]) && W / A > capS) {
+          const nx = run[q + 1];
+          if (nx.key.endsWith("::misc") && nx.idx.length > 1 && W / (A + aspect(nx)) < capS * 0.8) {
+            const one: Unit = { idx: [nx.idx[0]], span: nx.span, key: nx.key };
+            run[q + 1] = { idx: nx.idx.slice(1), span: nx.span, key: nx.key };
+            row.push(one);
+            A += aspect(one);
+            continue;
+          }
           row.push(run[++q]);
           A += aspect(row[row.length - 1]);
         }
@@ -322,8 +347,19 @@ export function masonryLayout(
     for (let j = i; j < units.length && !startsBlock(units[j]) && !isSch(units[j]); j++) run.push(units[j]);
     const bw0 = stacks.reduce((a, u) => a + u.span * colW + (u.span - 1) * gap, 0) + gap * (stacks.length - 1);
     const maxBw = W - colW * 1.5 - gap;
+    if (W < 900) {
+      // phones / small tablets: the block's stacks go full width, one (phone) or two (tablet) per row
+      const per = W < 600 ? 1 : 2;
+      for (let q = 0; q < stacks.length; q += per) {
+        const grp = stacks.slice(q, q + per);
+        const { Hb } = blockGeom(grp, W);
+        drawBlock(grp, 0, W, y, Hb);
+        y += Hb + gap;
+      }
+      continue;
+    }
     if (maxBw < colW || !run.length) {
-      // narrow screen or nothing to put beside it: the block on its own, full width (capped)
+      // nothing to put beside it: the block on its own (capped)
       const bw = Math.min(W, run.length ? W : Math.min(W, bw0 * 1.4));
       const { Hb } = blockGeom(stacks, bw);
       drawBlock(stacks, (W - bw) / 2, bw, y, Hb);
