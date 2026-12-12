@@ -272,7 +272,7 @@ export function masonryLayout(
   let i = 0;
   // A block starts at a large unit that stacks (front above back). Large side-by-side units
   // (tall pairs, schematics) join a block only right after one; otherwise they flow in rows.
-  const startsBlock = (u: Unit) => isBig(u) && !sideBySide(u);
+  const startsBlock = (u: Unit) => isBig(u);
   while (i < units.length) {
     if (!startsBlock(units[i])) {
       // full-width rows up to the next block
@@ -297,7 +297,8 @@ export function masonryLayout(
     }
     // choose the block width (around its natural size) and how many following units go beside it
     let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: run.length, f: 1, t: rowH };
-    for (let sc = 0.9; sc <= 1.10001; sc += 0.02) {
+    // exact size: a block is always the width you set (only the rows beside it adapt)
+    for (const sc of [1]) {
       const bw = Math.min(maxBw, bw0 * sc);
       const { Hb } = blockGeom(stacks, bw);
       const rw = W - bw - gap;
