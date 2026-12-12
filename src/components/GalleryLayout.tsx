@@ -8,7 +8,11 @@ interface GalleryLayoutProps<T> {
   /** Target row height (justified) or roughly the column width (masonry / grid). */
   size: number;
   gap?: number;
+  /** Per-item column span (1 or 2). */
+  spans?: number[];
   getKey: (item: T) => string;
+  /** Called with the computed boxes (container coordinates) after each layout. */
+  onLayout?: (boxes: Box[]) => void;
   renderTile: (item: T, index: number, box: Box) => React.ReactNode;
 }
 
@@ -22,7 +26,9 @@ export default function GalleryLayout<T>({
   mode,
   size,
   gap = 8,
+  spans,
   getKey,
+  onLayout,
   renderTile,
 }: GalleryLayoutProps<T>) {
   const ref = useRef<HTMLDivElement>(null);
@@ -41,9 +47,12 @@ export default function GalleryLayout<T>({
   const effectiveSize = width > 0 && width < 640 ? Math.min(size, Math.max(110, width / 2.6)) : size;
 
   const layout = useMemo(
-    () => computeLayout(mode, ratios, width, effectiveSize, gap),
-    [mode, ratios, width, effectiveSize, gap]
+    () => computeLayout(mode, ratios, width, effectiveSize, gap, spans),
+    [mode, ratios, width, effectiveSize, gap, spans]
   );
+  useLayoutEffect(() => {
+    onLayout?.(layout.boxes);
+  }, [layout, onLayout]);
 
   // Only animate re-flows after the first real layout, so tiles don't fly in from the corner.
   const [animate, setAnimate] = useState(false);

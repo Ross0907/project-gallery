@@ -16,7 +16,11 @@ export interface GalleryItem {
   height?: number | null;
   /** Small WebP used for tiles; the original is only loaded in the viewer. */
   thumb_url?: string | null;
+  /** 2 = shown large (spans two columns / its own row). */
+  span?: number | null;
 }
+
+export const spansOf = (items: Pick<GalleryItem, "span">[]) => items.map((it) => (it.span && it.span > 1 ? 2 : 1));
 
 /** What tiles should load: the small thumbnail when there is one. */
 export const tileSrc = (item: Pick<GalleryItem, "thumb_url" | "public_url">) => item.thumb_url || item.public_url;
@@ -94,7 +98,7 @@ export interface ViewPrefs {
   gap: number;
 }
 
-const DEFAULT_PREFS: ViewPrefs = { mode: "justified", size: 240, gap: 8 };
+const DEFAULT_PREFS: ViewPrefs = { mode: "masonry", size: 240, gap: 8 };
 
 /** Layout preferences, remembered per browser. */
 export function useViewPrefs(key = "gallery-view") {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ImageIcon } from "lucide-react";
 import GalleryLayout from "@/components/GalleryLayout";
 import Lightbox from "@/components/Lightbox";
@@ -6,7 +6,7 @@ import ViewControls from "@/components/ViewControls";
 import ContactLinks from "@/components/ContactLinks";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery } from "@tanstack/react-query";
-import { tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
+import { spansOf, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
 
 export default function PublicGallery() {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -28,6 +28,7 @@ export default function PublicGallery() {
   });
 
   const { ratios, report } = useAspectRatios(items);
+  const spans = useMemo(() => spansOf(items), [items]);
 
   return (
     <div className="min-h-screen bg-background overflow-x-hidden">
@@ -62,6 +63,7 @@ export default function PublicGallery() {
               mode={prefs.mode}
               size={prefs.size}
               gap={prefs.gap}
+              spans={spans}
               getKey={(item) => item.id}
               renderTile={(item, index) => (
                 <button

@@ -21,10 +21,12 @@ import {
   ArrowUpToLine,
   ArrowDownToLine,
   ArrowDownUp,
-  Eye,
-  Grid2x2,
+  LayoutDashboard,
+  List,
   MousePointerClick,
   Hash,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,7 +36,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import GalleryLayout from "@/components/GalleryLayout";
+import LayoutArranger from "@/components/LayoutArranger";
+import ViewControls from "@/components/ViewControls";
 import { dropBlock, moveBlock } from "@/lib/layout";
 import { tileSrc, useAspectRatios, type GalleryItem, type ViewPrefs } from "@/lib/gallery";
 
@@ -79,9 +82,9 @@ function Thumb({
 }
 
 /**
- * Full-screen-width rearranging surface: uniform thumbnails so drag targets
- * are predictable, multi-select to move groups, quick sort presets, undo/redo,
- * and a live preview of how the final tiling will look.
+ * Rearranging surface. "Layout" arranges directly in the real gallery layout
+ * (what visitors see, re-flowing live while dragging; tiles can be made large);
+ * "Compact" uses uniform thumbnails for long moves. Multi-select, sort presets, undo/redo.
  */
 export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }: ReorderBoardProps) {
   const [order, setOrder] = useState<GalleryItem[]>(items);
@@ -91,16 +94,20 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
   const [anchor, setAnchor] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [thumb, setThumb] = useState(140);
-  const [preview, setPreview] = useState(false);
+  const [view, setView] = useState<"layout" | "compact">("layout");
+  // Arrange in masonry by default: that's where position decides which column a tile lands in.
+  const [lprefs, setLprefs] = useState<ViewPrefs>({ ...prefs, mode: "masonry" });
   const [jumpTo, setJumpTo] = useState("");
 
   const { ratios, report } = useAspectRatios(order);
 
-  const dirty = useMemo(() => order.some((it, i) => it.id !== items[i]?.id), [order, items]);
+  const same = (a: GalleryItem[], b: GalleryItem[]) =>
+    a.length === b.length && a.every((it, i) => it.id === b[i].id && (it.span ?? 1) === (b[i].span ?? 1));
+  const dirty = useMemo(() => !same(order, items), [order, items]);
 
   const commit = useCallback(
     (next: GalleryItem[]) => {
-      if (next.every((it, i) => it.id === order[i].id)) return;
+      if (same(next, order)) return;
       setPast((p) => [...p.slice(-99), order]);
       setFuture([]);
       setOrder(next);
@@ -186,6 +193,13 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
   };
 
   const isSel = (x: GalleryItem) => selected.has(x.id);
+  const setSpan = (ids: Set<string>, span: number) =>
+    commit(order.map((it) => (ids.has(it.id) ? { ...it, span } : it)));
+  const toggleSpan = (id: string) => {
+    const it = order.find((x) => x.id === id);
+    if (it) setSpan(new Set([id]), (it.span ?? 1) > 1 ? 1 : 2);
+  };
+  const selectId = (id: string, shiftKey: boolean) => handleSelect(id, { shiftKey } as React.MouseEvent);
   const moveSelectedTo = (pos: number) => commit(moveBlock(order, isSel, pos));
 
   const sortBy = (kind: "newest" | "oldest" | "az" | "za" | "reverse" | "original") => {
@@ -246,18 +260,34 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <Button
-          size="sm"
-          variant={preview ? "secondary" : "ghost"}
-          className="gap-1.5"
-          onClick={() => setPreview((p) => !p)}
-          title="See how the gallery will tile with this order"
-        >
-          {preview ? <Grid2x2 className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-          {preview ? "Back to arranging" : "Preview tiling"}
-        </Button>
+        <div className="flex items-center rounded-lg bg-secondary p-0.5">
+          <Button
+            size="sm"
+            variant={view === "layout" ? "secondary" : "ghost"}
+            className={`h-7 gap-1.5 ${view === "layout" ? "bg-background" : ""}`}
+            onClick={() => setView("layout")}
+            title="Arrange in the real gallery layout"
+          >
+            <LayoutDashboard className="h-4 w-4" /> Layout
+          </Button>
+          <Button
+            size="sm"
+            variant={view === "compact" ? "secondary" : "ghost"}
+            className={`h-7 gap-1.5 ${view === "compact" ? "bg-background" : ""}`}
+            onClick={() => setView("compact")}
+            title="Small uniform thumbnails, for long moves"
+          >
+            <List className="h-4 w-4" /> Compact
+          </Button>
+        </div>
 
-        {!preview && (
+        {view === "layout" && (
+          <div className="ml-auto">
+            <ViewControls prefs={lprefs} onChange={(p) => setLprefs((o) => ({ ...o, ...p }))} compact />
+          </div>
+        )}
+
+        {view === "compact" && (
           <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
             Thumbs
             <input
@@ -273,14 +303,14 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
         )}
 
         {/* Selection actions (row always present so the grid never jumps) */}
-        {!preview && selected.size === 0 && (
+        {selected.size === 0 && (
           <p className="basis-full flex min-h-7 items-center gap-1.5 pt-2 text-xs text-muted-foreground">
             <MousePointerClick className="h-3.5 w-3.5 shrink-0" />
-            Drag to move · click to select (Shift-click for a range, Ctrl+A for all) · drag a selected tile to move the
-            whole group · Ctrl+Z to undo
+            Drag a tile to where it should appear · click to select (Shift-click for a range, Ctrl+A for all) · drag a
+            selected tile to move the group · <Maximize2 className="inline h-3 w-3" /> makes a tile large · Ctrl+Z to undo
           </p>
         )}
-        {!preview && selected.size > 0 && (
+        {selected.size > 0 && (
           <div className="basis-full flex min-h-7 flex-wrap items-center gap-2 pt-2 text-sm">
             <span className="rounded-md bg-primary/15 px-2 py-1 text-xs font-medium text-primary">
               {selected.size} selected
@@ -316,6 +346,12 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
                 Move here
               </Button>
             </form>
+            <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => setSpan(selected, 2)}>
+              <Maximize2 className="h-3.5 w-3.5" /> Large
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 gap-1 text-xs" onClick={() => setSpan(selected, 1)}>
+              <Minimize2 className="h-3.5 w-3.5" /> Normal
+            </Button>
             <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setSelected(new Set())}>
               Clear
             </Button>
@@ -323,26 +359,16 @@ export default function ReorderBoard({ items, prefs, saving, onSave, onCancel }:
         )}
       </div>
 
-      {preview ? (
-        <GalleryLayout
-          items={order}
+      {view === "layout" ? (
+        <LayoutArranger
+          order={order}
           ratios={ratios}
-          mode={prefs.mode}
-          size={prefs.size}
-          gap={prefs.gap}
-          getKey={(it) => it.id}
-          renderTile={(it, i) => (
-            <div className="gallery-tile group cursor-default">
-              <img
-                src={tileSrc(it)}
-                alt={it.title}
-                loading="lazy"
-                draggable={false}
-                onLoad={(e) => report(it.id, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
-              />
-              <span className="reorder-pos">{i + 1}</span>
-            </div>
-          )}
+          report={report}
+          prefs={lprefs}
+          selected={selected}
+          onSelect={selectId}
+          onCommit={commit}
+          onToggleSpan={toggleSpan}
         />
       ) : (
         <>

@@ -34,7 +34,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { makeThumbnail, measureImage, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
+import { makeThumbnail, measureImage, spansOf, tileSrc, useAspectRatios, useViewPrefs, type GalleryItem } from "@/lib/gallery";
 
 const BUCKET = "gallery-images";
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -188,12 +188,18 @@ export default function GalleryTab() {
 
   const saveOrderMutation = useMutation({
     mutationFn: async (ordered: GalleryItem[]) => {
-      // Only touch rows whose position actually changed.
+      // Only touch rows whose position or size actually changed.
+      const before = new Map(items.map((it) => [it.id, it]));
       const changed = ordered
         .map((item, index) => ({ item, sort: index + 1 }))
-        .filter(({ item, sort }) => item.sort_order !== sort);
+        .filter(({ item, sort }) => item.sort_order !== sort || (before.get(item.id)?.span ?? 1) !== (item.span ?? 1));
       const results = await Promise.all(
-        changed.map(({ item, sort }) => supabase.from("gallery_items").update({ sort_order: sort }).eq("id", item.id))
+        changed.map(({ item, sort }) => {
+          const spanChanged = (before.get(item.id)?.span ?? 1) !== (item.span ?? 1);
+          const patch = spanChanged ? { sort_order: sort, span: item.span ?? 1 } : { sort_order: sort };
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          return supabase.from("gallery_items").update(patch as any).eq("id", item.id);
+        })
       );
       const failed = results.find((r) => r.error);
       if (failed?.error) throw failed.error;
@@ -210,7 +216,7 @@ export default function GalleryTab() {
       return { prev };
     },
     onSuccess: (n) => {
-      toast.success(n ? `Order saved (${n} moved)` : "Order unchanged");
+      toast.success(n ? `Layout saved (${n} changed)` : "Nothing changed");
       setReorderMode(false);
     },
     onError: (_e, _v, ctx) => {
@@ -456,6 +462,7 @@ export default function GalleryTab() {
           mode={prefs.mode}
           size={prefs.size}
           gap={prefs.gap}
+          spans={spansOf(items)}
           getKey={(item) => item.id}
           renderTile={(item, index) => (
             <div className="gallery-tile group cursor-default">

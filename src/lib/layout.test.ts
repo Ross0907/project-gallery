@@ -90,3 +90,31 @@ describe("moveBlock / dropBlock", () => {
     expect(str(dropBlock(list, new Set(["a", "c"]), "a", "c"))).toBe("abcdefg");
   });
 });
+
+describe("large tiles (span 2)", () => {
+  it("masonry: a large tile spans two columns without overlapping", () => {
+    const r = [1, 1, 2, 1, 1, 1];
+    const { boxes } = masonryLayout(r, 1000, 230, 10, [1, 1, 2, 1, 1, 1]);
+    const big = boxes[2];
+    const colW = (1000 - 30) / 4;
+    expect(big.width).toBeCloseTo(colW * 2 + 10);
+    for (const a of boxes)
+      for (const b of boxes) {
+        if (a === b) continue;
+        const ov = a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+        expect(ov).toBe(false);
+      }
+  });
+  it("grid: a large tile takes a 2x2 block", () => {
+    const { boxes } = gridLayout(5, 1000, 230, 10, 4 / 3, [2, 1, 1, 1, 1]);
+    expect(boxes[0].width).toBeGreaterThan(boxes[1].width * 1.9);
+    expect(boxes[1].x).toBeGreaterThan(boxes[0].x + boxes[0].width);
+  });
+  it("justified: a large tile gets its own row and order is kept", () => {
+    const { boxes } = justifiedLayout([1.5, 1.5, 1.5, 2, 1.5, 1.5], 1000, 200, 8, [1, 1, 1, 2, 1, 1]);
+    expect(boxes.map((b) => b.index)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(boxes[3].y).toBeGreaterThan(boxes[2].y);
+    expect(boxes[4].y).toBeGreaterThan(boxes[3].y);
+    expect(boxes[3].height).toBeGreaterThan(200);
+  });
+});
