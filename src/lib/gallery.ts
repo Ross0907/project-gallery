@@ -52,7 +52,8 @@ export function groupsOf(items: Pick<GalleryItem, "title" | "section" | "span">[
 
 export const sectionsOf = (items: Pick<GalleryItem, "section">[]) => items.map((it) => it.section?.trim() || null);
 
-export const spansOf = (items: Pick<GalleryItem, "span">[]) => items.map((it) => (it.span && it.span > 1 ? 2 : 1));
+export const spansOf = (items: Pick<GalleryItem, "span">[]) =>
+  items.map((it) => Math.min(3, Math.max(1, it.span ?? 1)));
 
 /** What tiles should load: the small thumbnail when there is one. */
 export const tileSrc = (item: Pick<GalleryItem, "thumb_url" | "public_url">) => item.thumb_url || item.public_url;

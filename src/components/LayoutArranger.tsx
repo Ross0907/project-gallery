@@ -240,7 +240,13 @@ export default function LayoutArranger({
               <button
                 type="button"
                 className={`arrange-size ${big ? "on" : ""}`}
-                title={big ? "Make normal size" : "Make large (spans two columns)"}
+                title={
+                  (it.span ?? 1) >= 3
+                    ? "Make normal size"
+                    : big
+                      ? "Make extra large (three columns)"
+                      : "Make large (two columns)"
+                }
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => onToggleSpan(it.id)}
               >

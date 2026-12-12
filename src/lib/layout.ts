@@ -245,14 +245,17 @@ export function masonryLayout(
       if (key) while (j < n && groups[j] === key) j++;
       const idx = Array.from({ length: j - i }, (_, k) => i + k);
       if (idx.some((k) => (spans[k] ?? 1) > 1)) {
-        specs.push({ make: (c, s, y) => stackBoxes(idx, c, s, y), opts: [Math.min(cols, 2)], stack: true });
+        const w = Math.max(...idx.map((k) => spans[k] ?? 1));
+        specs.push({ make: (c, s, y) => stackBoxes(idx, c, s, y), opts: [Math.min(cols, w)], stack: true });
       } else {
         for (let r0 = 0; r0 < idx.length; r0 += cols) {
           const row = idx.slice(r0, r0 + cols);
           const s0 = row.length;
           const opts = [s0];
           if (s0 + 1 <= cols && s0 >= 2) opts.push(s0 + 1);
-          specs.push({ make: (c, s, y) => rowBoxes(row, c, s, y), opts, stack: false, rowIdx: row });
+          // schematics always stay in one flat row; other rows sit in adjacent columns masonry-style
+          const flat = !!key && key.endsWith("::schematics");
+          specs.push({ make: (c, s, y) => rowBoxes(row, c, s, y), opts, stack: false, rowIdx: flat ? undefined : row });
         }
       }
       i = j;
