@@ -401,6 +401,17 @@ export function masonryLayout(
       }
       return out;
     };
+    // boards of the same shape (e.g. two PA boards) are drawn the same size
+    const twins = (rows: Lay[][], imgH: number[]) => {
+      const ls = rows.flat();
+      let c = 0;
+      for (let p = 0; p < ls.length; p++)
+        for (let q = p + 1; q < ls.length; q++) {
+          const ra = r(ls[p].u.idx[0]), rb = r(ls[q].u.idx[0]);
+          if (Math.abs(Math.log(ra / rb)) < Math.log(1.05) && Math.abs(Math.log(imgH[p] / imgH[q])) > 0.1) c += 100;
+        }
+      return c;
+    };
     for (let k = 1; k <= Math.min(run.length, 6); k++) {
       for (const split of splits(run.slice(0, k))) {
         // every combination of side-by-side / stacked for the units in each row
@@ -425,17 +436,19 @@ export function masonryLayout(
           const hs = rows.map((_r, m) => (rw - B[m]) / A[m]);
           // judge sizes per image: a stacked image is about half its row's height
           const imgH = rows.flatMap((row, m) => row.map((l) => (l.st ? (hs[m] - gap) / 2 : hs[m])));
+          const vis = rows.flatMap((row) => row.map((l) => Math.sqrt(r(l.u.idx[0])))).map((q, m) => q * imgH[m]);
           const leftover = run.slice(k);
           const leftShort = leftover.length > 0 && W / leftover.reduce((acc, u) => acc + aspect(u), 0) > rowH * 1.6;
           const cost =
-            3 * Math.abs(Math.log(bw / bw0)) +
+            10 * Math.abs(Math.log(bw / bw0)) + 10 * Math.max(0, Math.log(bw / bw0)) +
             25 * leftover.length +
             (leftShort ? 2 : 0) +
-            6 * Math.log(Math.max(...imgH) / Math.min(...imgH)) +
+            6 * Math.log(Math.max(...vis) / Math.min(...vis)) +
             Math.abs(Math.log(imgH.reduce((q, h) => q + h, 0) / imgH.length / (rowH * 1.25))) +
             (outside ? 20 : 0) +
             imgH.reduce((acc, h) => acc + 6 * Math.max(0, Math.log(rowH / h)) + 3 * Math.max(0, Math.log(h / (rowH * 2.0))), 0) +
-            0.3 * rows.flat().filter((l) => l.st).length;
+            0.3 * rows.flat().filter((l) => l.st).length +
+            twins(rows, imgH);
           // hard rules: no normal board blown up, no pair stranded alone on a full-width row
           const bad = Math.max(...imgH) > rowH * 2.1 || leftShort;
           if (cost < bestAny.cost) bestAny = { cost, bw, k, rows };
