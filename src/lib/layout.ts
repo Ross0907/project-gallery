@@ -78,11 +78,13 @@ function justifiedRows(
   containerWidth: number,
   targetHeight: number,
   gap: number,
-  final: boolean
+  final: boolean,
+  clamp = true
 ): LayoutResult {
   const n = ratios.length;
   if (n === 0 || containerWidth <= 0) return { boxes: [], height: 0 };
-  const r = ratios.map(clampRatio);
+  // single images are clamped (panoramas); grouped units pass their true combined aspect
+  const r = clamp ? ratios.map(clampRatio) : ratios.slice();
 
   // Height a row [i, j) would need to exactly fill the width.
   const rowHeight = (i: number, j: number) => {
@@ -201,7 +203,7 @@ export function masonryLayout(
     let start = 0;
     const flush = (end: number, last: boolean) => {
       if (end <= start) return;
-      const lay = justifiedRows(us.slice(start, end).map(aspect), w, target, gap, last);
+      const lay = justifiedRows(us.slice(start, end).map(aspect), w, target, gap, last, false);
       for (const b of lay.boxes) out.push({ ...b, index: b.index + start, y: b.y + y0 });
       y0 += lay.height + gap;
     };
@@ -313,7 +315,8 @@ export function masonryLayout(
     const run: Unit[] = [];
     // schematics never go beside a block (they'd be too small to read): they flow full width below
     const isSch = (u: Unit) => u.key.endsWith("::schematics");
-    for (let j = i; j < units.length && !startsBlock(units[j]) && !isSch(units[j]); j++) run.push(units[j]);
+    for (let j = i; j < units.length && !startsBlock(units[j]); j++) run.push(units[j]);
+    void isSch;
     const bw0 = stacks.reduce((a, u) => a + u.span * colW + (u.span - 1) * gap, 0) + gap * (stacks.length - 1);
     const maxBw = W - colW * 1.5 - gap;
     if (maxBw < colW || !run.length) {
@@ -361,7 +364,9 @@ export function masonryLayout(
           // small boards stay small: rows of even height, near a normal tile's height
           2 * Math.log(Math.max(...hs) / Math.min(...hs)) +
           Math.abs(Math.log(hs.reduce((q, h) => q + h, 0) / hs.length / (rowH * 1.25))) +
-          (outside ? 20 : 0);
+          (outside ? 20 : 0) +
+          // no extreme size differences: rows much shorter or taller than a normal tile cost a lot
+          hs.reduce((acc, h) => acc + 6 * Math.max(0, Math.log((rowH * 1.0) / h)) + 3 * Math.max(0, Math.log(h / (rowH * 2.0))), 0);
         if (cost < best.cost) best = { cost, bw, k, rows };
       }
     }
