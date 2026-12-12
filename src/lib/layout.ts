@@ -167,14 +167,14 @@ export function masonryLayout(
   const r = (k: number) => clampRatio(ratios[k]);
   const boxes: Box[] = [];
 
-  type Unit = { idx: number[]; span: number };
+  type Unit = { idx: number[]; span: number; key: string };
   const units: Unit[] = [];
   for (let i = 0; i < n; ) {
     let j = i + 1;
     const key = groups[i];
     if (key) while (j < n && groups[j] === key) j++;
     const idx = Array.from({ length: j - i }, (_, k) => i + k);
-    units.push({ idx, span: Math.max(...idx.map((k) => spans[k] ?? 1)) });
+    units.push({ idx, span: Math.max(...idx.map((k) => spans[k] ?? 1)), key: key ?? "" });
     i = j;
   }
   const isBig = (u: Unit) => u.span > 1;
@@ -194,8 +194,28 @@ export function masonryLayout(
   };
 
   /** Justified rows of units in a box of width `w` starting at (x, y); scale heights by f. */
-  const rowsOf = (us: Unit[], w: number, target: number, final: boolean) =>
-    justifiedRows(us.map(aspect), w, target, gap, final);
+  // Large side-by-side units (e.g. schematics) get a row of their own, so they show big.
+  const rowsOf = (us: Unit[], w: number, target: number, final: boolean): LayoutResult => {
+    const out: Box[] = [];
+    let y0 = 0;
+    let start = 0;
+    const flush = (end: number, last: boolean) => {
+      if (end <= start) return;
+      const lay = justifiedRows(us.slice(start, end).map(aspect), w, target, gap, last);
+      for (const b of lay.boxes) out.push({ ...b, index: b.index + start, y: b.y + y0 });
+      y0 += lay.height + gap;
+    };
+    us.forEach((u, k) => {
+      if (isBig(u)) {
+        flush(k, false);
+        start = k;
+        flush(k + 1, false);
+        start = k + 1;
+      }
+    });
+    flush(us.length, final);
+    return { boxes: out, height: Math.max(0, y0 - gap) };
+  };
   const placeRows = (us: Unit[], x: number, y: number, w: number, target: number, final: boolean, fitH?: number) => {
     const lay = rowsOf(us, w, target, final);
     // rows keep their order; scale each row's height (cover-crop) and restack
@@ -216,7 +236,8 @@ export function masonryLayout(
 
   /** Draw a block of stacks (each top-and-bottom) side by side at equal height in [x, x+bw]. */
   // Tall images (portrait) in a block stand side by side; wide ones stack top-and-bottom.
-  const sideBySide = (u: Unit) => u.idx.length > 1 && u.idx.every((k) => r(k) < 0.9);
+  const sideBySide = (u: Unit) =>
+    u.idx.length > 1 && (u.idx.every((k) => r(k) < 0.9) || u.key.endsWith("::schematics"));
   const blockGeom = (stacks: Unit[], bw: number) => {
     // member height = k * width + g
     const ks = stacks.map((u) => (sideBySide(u) ? 1 / aspect(u) : u.idx.reduce((a, k) => a + 1 / r(k), 0)));
@@ -249,18 +270,21 @@ export function masonryLayout(
   let y = 0;
   let left = true;
   let i = 0;
+  // A block starts at a large unit that stacks (front above back). Large side-by-side units
+  // (tall pairs, schematics) join a block only right after one; otherwise they flow in rows.
+  const startsBlock = (u: Unit) => isBig(u) && !sideBySide(u);
   while (i < units.length) {
-    if (!isBig(units[i])) {
+    if (!startsBlock(units[i])) {
       // full-width rows up to the next block
       const run: Unit[] = [];
-      while (i < units.length && !isBig(units[i])) run.push(units[i++]);
+      while (i < units.length && !startsBlock(units[i])) run.push(units[i++]);
       y += placeRows(run, 0, y, W, rowH, i >= units.length);
       continue;
     }
     const stacks: Unit[] = [];
     while (i < units.length && isBig(units[i])) stacks.push(units[i++]);
     const run: Unit[] = [];
-    for (let j = i; j < units.length && !isBig(units[j]); j++) run.push(units[j]);
+    for (let j = i; j < units.length && !startsBlock(units[j]); j++) run.push(units[j]);
     const bw0 = stacks.reduce((a, u) => a + u.span * colW + (u.span - 1) * gap, 0) + gap * (stacks.length - 1);
     const maxBw = W - colW * 1.5 - gap;
     if (maxBw < colW || !run.length) {
@@ -273,7 +297,7 @@ export function masonryLayout(
     }
     // choose the block width (around its natural size) and how many following units go beside it
     let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: run.length, f: 1 };
-    for (let sc = 0.7; sc <= 1.6001; sc += 0.05) {
+    for (let sc = 0.8; sc <= 1.25001; sc += 0.025) {
       const bw = Math.min(maxBw, bw0 * sc);
       const { Hb } = blockGeom(stacks, bw);
       const rw = W - bw - gap;
@@ -281,10 +305,14 @@ export function masonryLayout(
         const lay = rowsOf(run.slice(0, k), rw, rowH, false);
         const f = (Hb + gap) / (lay.height + gap);
         const tallest = Math.max(...lay.boxes.map((b) => b.height)) * f;
+        // leftovers that are too few to fill a full-width row on their own would be blown up
+        const left = run.slice(k);
+        const leftShort = left.length > 0 && W / left.reduce((a, u) => a + aspect(u), 0) > rowH * 1.5;
         const cost =
           3 * Math.abs(Math.log(f)) +
-          Math.abs(Math.log(bw / bw0)) +
-          0.25 * (run.length - k) +
+          3 * Math.abs(Math.log(bw / bw0)) +
+          0.05 * (run.length - k) +
+          (leftShort ? 8 : 0) +
           (f > 1.3 || f < 0.77 ? 10 : 0) +
           Math.max(0, tallest / rowH - 1.35) * 12;
         if (cost < best.cost) best = { cost, bw, k, f };

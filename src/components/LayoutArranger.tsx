@@ -80,7 +80,7 @@ export default function LayoutArranger({
     const move = (e: PointerEvent) => {
       const r = rs.current;
       if (!r) return;
-      const span = Math.min(3, Math.max(1, Math.round((r.span0 + (e.clientX - r.x0) / r.colPx) * 2) / 2));
+      const span = Math.min(5, Math.max(1, Math.round((r.span0 + (e.clientX - r.x0) / r.colPx) * 2) / 2));
       if (span === r.span) return;
       r.span = span;
       const ids = new Set(r.ids);
@@ -272,7 +272,7 @@ export default function LayoutArranger({
               <button
                 type="button"
                 className={`arrange-size ${big ? "on" : ""}`}
-                title={`Size ${Number(it.span ?? 1)}× — click for ${Number(it.span ?? 1) >= 3 ? "1×" : `${Number(it.span ?? 1) + 0.5}×`}`}
+                title={`Size ${Number(it.span ?? 1)}× — click for ${Number(it.span ?? 1) >= 5 ? "1×" : `${Number(it.span ?? 1) + 0.5}×`}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => onToggleSpan(it.id)}
               >
