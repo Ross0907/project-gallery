@@ -440,7 +440,7 @@ export function masonryLayout(
           const leftover = run.slice(k);
           const leftShort = leftover.length > 0 && W / leftover.reduce((acc, u) => acc + aspect(u), 0) > rowH * 1.6;
           const cost =
-            10 * Math.abs(Math.log(bw / bw0)) + 10 * Math.max(0, Math.log(bw / bw0)) +
+            10 * Math.abs(Math.log(bw / (bw0 * 0.88))) + 15 * Math.max(0, Math.log(bw / (bw0 * 0.88))) +
             25 * leftover.length +
             (leftShort ? 2 : 0) +
             6 * Math.log(Math.max(...vis) / Math.min(...vis)) +
@@ -448,9 +448,11 @@ export function masonryLayout(
             (outside ? 20 : 0) +
             imgH.reduce((acc, h) => acc + 6 * Math.max(0, Math.log(rowH / h)) + 3 * Math.max(0, Math.log(h / (rowH * 2.0))), 0) +
             0.3 * rows.flat().filter((l) => l.st).length +
-            twins(rows, imgH);
+            twins(rows, imgH) +
+            // the boards beside a block keep at least about a third of the width
+            10 * Math.max(0, Math.log((W * 0.36) / rw));
           // hard rules: no normal board blown up, no pair stranded alone on a full-width row
-          const bad = Math.max(...imgH) > rowH * 2.1 || leftShort;
+          const bad = Math.max(...imgH) > rowH * 2.1 || leftShort || Math.max(...vis) > Math.min(...vis) * 1.8;
           if (cost < bestAny.cost) bestAny = { cost, bw, k, rows };
           if (!bad && cost < best.cost) best = { cost, bw, k, rows };
         }
