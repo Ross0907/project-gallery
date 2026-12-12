@@ -284,7 +284,9 @@ export function masonryLayout(
     const stacks: Unit[] = [];
     while (i < units.length && isBig(units[i])) stacks.push(units[i++]);
     const run: Unit[] = [];
-    for (let j = i; j < units.length && !startsBlock(units[j]); j++) run.push(units[j]);
+    // schematics never go beside a block (they'd be too small to read): they flow full width below
+    const isSch = (u: Unit) => u.key.endsWith("::schematics");
+    for (let j = i; j < units.length && !startsBlock(units[j]) && !isSch(units[j]); j++) run.push(units[j]);
     const bw0 = stacks.reduce((a, u) => a + u.span * colW + (u.span - 1) * gap, 0) + gap * (stacks.length - 1);
     const maxBw = W - colW * 1.5 - gap;
     if (maxBw < colW || !run.length) {
@@ -295,44 +297,65 @@ export function masonryLayout(
       y += Hb + gap;
       continue;
     }
-    // choose the block width (around its natural size) and how many following units go beside it
-    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: run.length, f: 1, t: rowH };
-    // exact size: a block is always the width you set (only the rows beside it adapt)
-    for (const sc of [1]) {
-      const bw = Math.min(maxBw, bw0 * sc);
-      const { Hb } = blockGeom(stacks, bw);
-      const rw = W - bw - gap;
-      for (let k = run.length; k >= 1; k--) for (const t of [rowH * 0.85, rowH, rowH * 1.2, rowH * 1.45, rowH * 1.75]) {
-        // row height target t: lets the rows beside a block break into more or fewer rows
-        const lay = rowsOf(run.slice(0, k), rw, t, false);
-        const f = (Hb + gap) / (lay.height + gap);
-        const tallest = Math.max(...lay.boxes.map((b) => b.height)) * f;
-        // leftovers that are too few to fill a full-width row on their own would be blown up
-        const left = run.slice(k);
-        const leftShort = left.length > 0 && W / left.reduce((a, u) => a + aspect(u), 0) > rowH * 1.5;
+    // Beside a block, each unit (a board's front/back pair) gets a row of its own, at its natural
+    // proportions. For each count k of units beside it, solve the block width so both sides end
+    // level exactly -> nothing is ever cropped. Pick the k whose width is closest to the set size.
+    const hb = (w: number) => blockGeom(stacks, w).Hb;
+    const a1 = (hb(bw0 * 1.1) - hb(bw0 * 0.9)) / (bw0 * 0.2);
+    const b1 = hb(bw0) - a1 * bw0;
+    let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: 0, g: 1 };
+    const maxBw2 = W - colW * 1.1 - gap;
+    for (const g of [1, 2]) {
+      for (let k = 1; k <= run.length; k++) {
+        const us = run.slice(0, k);
+        // rows of g units; a row's natural height = (rw - inner gaps) / (sum of aspects)
+        const rows: Unit[][] = [];
+        for (let r = 0; r < us.length; r += g) rows.push(us.slice(r, r + g));
+        const S = rows.reduce((acc, row) => acc + 1 / row.reduce((q, u) => q + aspect(u), 0), 0);
+        const c0 =
+          rows.reduce((acc, row) => {
+            const inner = gap * (row.reduce((q, u) => q + u.idx.length, 0) - 1);
+            return acc + (W - gap - inner) / row.reduce((q, u) => q + aspect(u), 0);
+          }, 0) + gap * (rows.length - 1);
+        const bw = (c0 - b1) / (a1 + S);
+        if (!(bw >= colW * 0.8) || bw > maxBw2) continue;
+        const leftover = run.slice(k);
+        const leftShort = leftover.length > 0 && W / leftover.reduce((acc, u) => acc + aspect(u), 0) > rowH * 1.6;
         const cost =
-          3 * Math.abs(Math.log(f)) +
-          3 * Math.abs(Math.log(bw / bw0)) +
-          0.05 * (run.length - k) +
-          (leftShort ? 8 : 0) +
-          (f > 1.3 || f < 0.77 ? 10 : 0) +
-          Math.max(0, tallest / rowH - 1.35) * 12;
-        if (cost < best.cost) best = { cost, bw, k, f, t };
+          3 * Math.abs(Math.log(bw / bw0)) + 0.5 * leftover.length + (leftShort ? 2 : 0) + (g === 2 ? 1.2 : 0);
+        if (cost < best.cost) best = { cost, bw, k, g };
       }
     }
-    const { bw, k, t } = best;
-    const { f } = best;
-    const { Hb } = blockGeom(stacks, bw);
-    let H = Hb;
-    if (f > 1.3 || f < 0.77) {
-      // can't match within normal limits: meet halfway (rows and block each adjust by sqrt)
-      const rowsH = (Hb + gap) / f - gap;
-      H = Math.sqrt((Hb + gap) * (rowsH + gap)) - gap;
+    const { bw, k } = best;
+    if (!k) {
+      // nothing fits beside it: the block on its own, centred, at its set size
+      const bwn = Math.min(W, bw0);
+      const Hn = hb(bwn);
+      drawBlock(stacks, (W - bwn) / 2, bwn, y, Hn);
+      y += Hn + gap;
+      continue;
     }
+    const H = hb(bw);
     const bx = left ? 0 : W - bw;
     drawBlock(stacks, bx, bw, y, H);
     const rx = left ? bw + gap : 0;
-    placeRows(run.slice(0, k), rx, y, W - bw - gap, t, false, H);
+    const rw = W - bw - gap;
+    let yy = y;
+    const gsz = best.g;
+    const rowsB: Unit[][] = [];
+    for (let r = 0; r < k; r += gsz) rowsB.push(run.slice(r, Math.min(k, r + gsz)));
+    rowsB.forEach((row, m) => {
+      const A = row.reduce((q, u) => q + aspect(u), 0);
+      const inner = gap * (row.reduce((q, u) => q + u.idx.length, 0) - 1);
+      const h = m === rowsB.length - 1 ? y + H - yy : (rw - inner) / A;
+      let xx = rx;
+      row.forEach((u, q) => {
+        const uw = q === row.length - 1 ? rx + rw - xx : ((rw - inner) * aspect(u)) / A + gap * (u.idx.length - 1);
+        expand(u, xx, yy, uw, h);
+        xx += uw + gap;
+      });
+      yy += h + gap;
+    });
     i += k;
     y += H + gap;
     left = !left;
