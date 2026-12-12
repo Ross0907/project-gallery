@@ -278,7 +278,34 @@ export function masonryLayout(
       // full-width rows up to the next block
       const run: Unit[] = [];
       while (i < units.length && !startsBlock(units[i])) run.push(units[i++]);
-      y += placeRows(run, 0, y, W, rowH, i >= units.length);
+      // schematics share a row with the next few items so they're readable but not full-width huge
+      const isSchU = (u: Unit) => u.key.endsWith("::schematics");
+      let seg: Unit[] = [];
+      for (let q = 0; q < run.length; q++) {
+        if (!isSchU(run[q])) {
+          seg.push(run[q]);
+          continue;
+        }
+        if (seg.length) y += placeRows(seg, 0, y, W, rowH, false);
+        seg = [];
+        const row = [run[q]];
+        let A = aspect(run[q]);
+        const cap = rowH * 2.1;
+        while (q + 1 < run.length && !isSchU(run[q + 1]) && W / A > cap) {
+          row.push(run[++q]);
+          A += aspect(row[row.length - 1]);
+        }
+        const inner = gap * (row.reduce((acc, u) => acc + u.idx.length, 0) - 1);
+        const h = Math.min((W - inner) / A, cap * 1.6);
+        let xx = 0;
+        row.forEach((u, m) => {
+          const uw = m === row.length - 1 ? W - xx : ((W - inner) * aspect(u)) / A + gap * (u.idx.length - 1);
+          expand(u, xx, y, uw, h);
+          xx += uw + gap;
+        });
+        y += h + gap;
+      }
+      if (seg.length) y += placeRows(seg, 0, y, W, rowH, i >= units.length);
       continue;
     }
     const stacks: Unit[] = [];
@@ -466,8 +493,9 @@ function computeBlock(
   groups: (string | null | undefined)[] = []
 ): LayoutResult {
   if (mode === "masonry") return masonryLayout(ratios, containerWidth, size * 1.25, gap, spans, groups);
-  if (mode === "grid") return gridLayout(ratios.length, containerWidth, size * 1.25, gap, 4 / 3, spans);
-  return justifiedLayout(ratios, containerWidth, size, gap, spans);
+  // Tile sizes and grouping only apply to Masonry; Rows and Grid stay plain and even.
+  if (mode === "grid") return gridLayout(ratios.length, containerWidth, size * 1.25, gap);
+  return justifiedLayout(ratios, containerWidth, size, gap);
 }
 
 /**
