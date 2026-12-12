@@ -288,11 +288,14 @@ export function masonryLayout(
           seg.push(run[q]);
           continue;
         }
-        if (seg.length) y += placeRows(seg, 0, y, W, rowH, false);
-        seg = [];
-        const row = [run[q]];
-        let A = aspect(run[q]);
         const cap = rowH * 2.1;
+        // a short group before the schematics never gets a full-width row of its own: it joins them
+        const segA = seg.reduce((acc, u) => acc + aspect(u), 0);
+        const joinSeg = seg.length > 0 && W / segA > cap * 0.9;
+        if (seg.length && !joinSeg) y += placeRows(seg, 0, y, W, rowH, false);
+        const row = joinSeg ? [...seg, run[q]] : [run[q]];
+        seg = [];
+        let A = row.reduce((acc, u) => acc + aspect(u), 0);
         while (q + 1 < run.length && !isSchU(run[q + 1]) && W / A > cap) {
           row.push(run[++q]);
           A += aspect(row[row.length - 1]);
@@ -340,6 +343,8 @@ export function masonryLayout(
     const beta = (l: Lay) => (l.st ? -gap * (l.u.idx.length - 1) * alpha(l) : gap * (l.u.idx.length - 1));
     const canStack = (u: Unit) => u.idx.length === 2 && u.idx.every((kk) => r(kk) >= 0.9);
     let best = { cost: Infinity, bw: Math.min(bw0, maxBw), k: 0, rows: [] as Lay[][] };
+    // fallback if every arrangement breaks a hard rule
+    let bestAny = { cost: Infinity, bw: Math.min(bw0, maxBw), k: 0, rows: [] as Lay[][] };
     const maxBw2 = W - colW * 1.1 - gap;
     const splits = (us: Unit[]): Unit[][][] => {
       if (!us.length) return [[]];
@@ -390,15 +395,19 @@ export function masonryLayout(
             3 * Math.abs(Math.log(bw / bw0)) +
             0.5 * leftover.length +
             (leftShort ? 2 : 0) +
-            2 * Math.log(Math.max(...imgH) / Math.min(...imgH)) +
+            6 * Math.log(Math.max(...imgH) / Math.min(...imgH)) +
             Math.abs(Math.log(imgH.reduce((q, h) => q + h, 0) / imgH.length / (rowH * 1.25))) +
             (outside ? 20 : 0) +
             imgH.reduce((acc, h) => acc + 6 * Math.max(0, Math.log(rowH / h)) + 3 * Math.max(0, Math.log(h / (rowH * 2.0))), 0) +
             0.3 * rows.flat().filter((l) => l.st).length;
-          if (cost < best.cost) best = { cost, bw, k, rows };
+          // hard rules: no normal board blown up, no pair stranded alone on a full-width row
+          const bad = Math.max(...imgH) > rowH * 2.1 || leftShort;
+          if (cost < bestAny.cost) bestAny = { cost, bw, k, rows };
+          if (!bad && cost < best.cost) best = { cost, bw, k, rows };
         }
       }
     }
+    if (!best.k) best = bestAny;
     const { bw, k } = best;
     if (!k) {
       // nothing fits beside it: the block on its own, centred, at its set size
